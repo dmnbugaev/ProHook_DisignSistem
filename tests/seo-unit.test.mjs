@@ -179,6 +179,64 @@ test("resolveMetrika: auto только prod на публичном домен�
   );
 });
 
+test("resolveMetrika: домен и поддомены прохук.рф — счётчик грузится одинаково", () => {
+  // Основной сайт перенесён на web.прохук.рф: решение о загрузке не
+  // привязано к хосту — корневой домен и любой его поддомен одинаково
+  // считаются публичным доменом (кириллица и punycode, регистр).
+  for (const hostname of [
+    "xn--j1ahceql.xn--p1ai",
+    "прохук.рф",
+    "web.xn--j1ahceql.xn--p1ai",
+    "web.прохук.рф",
+    "www.xn--j1ahceql.xn--p1ai",
+    "loyalty.xn--j1ahceql.xn--p1ai",
+    "WEB.XN--J1AHCEQL.XN--P1AI",
+  ]) {
+    assert.equal(
+      resolveMetrika({ setting: "auto", prod: true, hostname }),
+      true,
+      hostname,
+    );
+    // В dev-сборке на том же хосте счётчик не грузится.
+    assert.equal(
+      resolveMetrika({ setting: "auto", prod: false, hostname }),
+      false,
+      hostname,
+    );
+  }
+});
+
+test("resolveMetrika: локальные хосты и их поддомены — счётчик не грузится", () => {
+  for (const hostname of [
+    "localhost",
+    "LOCALHOST",
+    "web.localhost",
+    "127.0.0.1",
+    "127.0.0.2",
+    "[::1]",
+    "::1",
+  ]) {
+    assert.equal(
+      resolveMetrika({ setting: "auto", prod: true, hostname }),
+      false,
+      hostname,
+    );
+  }
+  // Сходные, но не локальные адреса остаются публичными.
+  for (const hostname of [
+    "weblocalhost",
+    "localhost.example.com",
+    "127.0.0.1.example.com",
+    "212.0.0.1",
+  ]) {
+    assert.equal(
+      resolveMetrika({ setting: "auto", prod: true, hostname }),
+      true,
+      hostname,
+    );
+  }
+});
+
 test("sanitizeEventParams: allowlist отрезает лишнее (защита ПД)", () => {
   assert.deepEqual(
     sanitizeEventParams("store_location_view", {

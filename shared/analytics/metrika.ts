@@ -23,8 +23,35 @@ export interface MetrikaDecisionInput {
   hostname: string;
 }
 
-const LOCAL_HOSTS = new Set(["localhost", "127.0.0.1", "[::1]", "::1"]);
+// Петлевой адрес IPv4 целиком (127.0.0.1, 127.0.0.2, …), а не только 127.0.0.1.
+const LOOPBACK_IPV4 = /^127(?:\.\d{1,3}){3}$/;
 
+/**
+ * Локальный хост — dev-сервер или локальный preview. Учитываются и
+ * поддомены localhost (web.localhost — тот же локальный запуск, а не
+ * публичный адрес). IPv6-хост приходит в двух формах: в квадратных
+ * скобках (useRequestURL, window.location.hostname) и без.
+ */
+function isLocalHostname(hostname: string): boolean {
+  const host = hostname
+    .trim()
+    .toLowerCase()
+    .replace(/^\[|\]$/g, "");
+  return (
+    host === "localhost" ||
+    host.endsWith(".localhost") ||
+    host === "::1" ||
+    LOOPBACK_IPV4.test(host)
+  );
+}
+
+/**
+ * Решение не привязано к домену: счётчик одинаково работает на корневом
+ * домене и на любом его поддомене (прохук.рф, web.прохук.рф — основной
+ * сайт перенесён на поддомен). Адреса, между которыми Метрика считает
+ * переходы внутренними, задаются в настройках счётчика, не в коде
+ * (YANDEX_METRIKA_SETUP.md, раздел «Домен и поддомены»).
+ */
 export function resolveMetrika(input: MetrikaDecisionInput): boolean {
   // NUXT_PUBLIC_METRIKA_ENABLED="1"/"0" приходит из env как number —
   // Nuxt приводит числовые значения переменных окружения.
@@ -33,7 +60,7 @@ export function resolveMetrika(input: MetrikaDecisionInput): boolean {
   if (setting === "0") return false;
   // auto: только production-сборка на публичном домене — dev-сервер и
   // локальный preview не отправляют данных в счётчик.
-  return input.prod && !LOCAL_HOSTS.has(input.hostname.toLowerCase());
+  return input.prod && !isLocalHostname(input.hostname);
 }
 
 /** Имена событий, разрешённые к отправке в Метрику. */
