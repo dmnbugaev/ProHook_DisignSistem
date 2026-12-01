@@ -428,10 +428,13 @@ test("вход через Telegram: шаринг номера вместо вв�
     .getByRole("link", { name: "Открыть Telegram" })
     .getAttribute("href");
   expect(shareLink2).toContain("start=login-");
+  // Номер в Telegram отличается от номера аккаунта — вход по чату.
+  const tgPhone = uniquePhone();
+  expect(tgPhone).not.toBe(chatPhone);
   const ok = await confirmTelegramContact(
     page,
     shareLink2 as string,
-    chatPhone,
+    tgPhone,
     chatId,
   );
   expect(ok.ok, ok.message).toBe(true);
@@ -470,10 +473,14 @@ test("восстановление через шаринг номера: без 
     .getByRole("link", { name: "Открыть Telegram" })
     .getAttribute("href");
   expect(shareLink).toContain("start=recover-");
+  // Номер в Telegram отличается от номера аккаунта — восстановление
+  // идёт по привязанному чату.
+  const tgPhone = uniquePhone();
+  expect(tgPhone).not.toBe(phone);
   const ok = await confirmTelegramContact(
     page,
     shareLink as string,
-    phone,
+    tgPhone,
     chatId,
   );
   expect(ok.ok, ok.message).toBe(true);

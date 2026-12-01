@@ -1,4 +1,3 @@
-import { normalizePhone } from "../../../../shared/utils/account";
 import { guardJsonRequest } from "../../../utils/request-guard";
 import { serviceTokenValid } from "../../../utils/service-token";
 import { issueAuthCode } from "../../../utils/auth-code";
@@ -12,18 +11,18 @@ import {
   hashAuthSecret,
   sanitizeTelegramUsername,
 } from "../../../services/telegram-2fa";
-import {
-  findUserByPhone,
-  findUserByTelegramChatId,
-} from "../../../services/user-store";
+import { findUserByTelegramChatId } from "../../../services/user-store";
 
 /**
  * Внутренний вызов ProHook_MiniApp → сайт: пользователь нажал Start с
  * deep-link входа/восстановления (start=login-<nonce> / recover-<nonce>)
- * и поделился контактом (request_contact). Сайт находит аккаунт по
- * телефону, сверяет, что чат привязан именно к нему, отправляет код в
- * этот чат и отдаёт текст для пользователя. Аутентификация —
- * TELEGRAM_LINK_SECRET (x-service-token). Ответ всегда 200 {ok, message}.
+ * и поделился контактом (request_contact). Аккаунт определяется по
+ * ПРИВЯЗАННОМУ чату — связка чат↔аккаунт установлена заранее (с паролем
+ * в кабинете или при регистрации), а не по телефону: номер в Telegram
+ * может отличаться от номера аккаунта (замечание владельца 01.12.2026).
+ * Контакт здесь — явное согласие пользователя, не ключ поиска. Код
+ * уходит в этот чат; ответ всегда 200 {ok, message}. Аутентификация
+ * вызова — TELEGRAM_LINK_SECRET (x-service-token).
  */
 interface ContactBody {
   purpose?: unknown;
@@ -43,8 +42,7 @@ export default defineEventHandler(async (event) => {
       : null;
   const nonce = typeof body.nonce === "string" ? body.nonce.trim() : "";
   const chatId = typeof body.chatId === "string" ? body.chatId.trim() : "";
-  // username/contact-имя сайту не нужны: аккаунт ищется по номеру, чат —
-  // по chat_id; имя чата Telegram знает сам.
+  // Имя/юзернейм из контакта сайту не нужны: аккаунт определяется чатом.
   sanitizeTelegramUsername(body.username);
   if (
     !purpose ||
@@ -55,14 +53,6 @@ export default defineEventHandler(async (event) => {
       ok: false,
       message: "Не понял запрос — начните заново на сайте.",
     };
-  const phone = normalizePhone(
-    typeof body.phone === "string" ? body.phone : "",
-  );
-  if (!phone)
-    return {
-      ok: false,
-      message: "Номер не передан — нажмите кнопку ещё раз.",
-    };
   const challenge = await findChallengeBySecret(
     "contact",
     hashAuthSecret(nonce),
@@ -72,23 +62,18 @@ export default defineEventHandler(async (event) => {
       ok: false,
       message: "Ссылка устарела — начните заново на сайте.",
     };
-  const user = await findUserByPhone(phone);
-  const chatOwner = await findUserByTelegramChatId(chatId);
 
   const fail = async (message: string) => {
     await failContactChallenge(challenge.id, message);
     return { ok: false, message };
   };
 
-  if (chatOwner && (!user || chatOwner.id !== user.id))
-    return fail(
-      "Этот чат привязан к другому аккаунту ПроХук — войдите с номера этого чата.",
-    );
-  if (!user || user.telegramChatId !== chatId)
+  const user = await findUserByTelegramChatId(chatId);
+  if (!user)
     return fail(
       purpose === "recover"
-        ? "Восстановить пароль нельзя: этот чат не привязан к аккаунту с этим номером. Обратитесь в магазин ПроХук."
-        : "Этот чат не привязан к аккаунту с этим номером. Привяжите Telegram в личном кабинете или войдите по номеру на сайте.",
+        ? "Восстановить пароль нельзя: этот чат не привязан к аккаунту ПроХук. Обратитесь в магазин ПроХук."
+        : "Этот чат не привязан к аккаунту ПроХук. Сначала привяжите Telegram в личном кабинете (вход по паролю).",
     );
 
   if (purpose === "login" && user.passwordHash != null)
