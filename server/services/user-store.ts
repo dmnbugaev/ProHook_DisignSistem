@@ -17,9 +17,19 @@ export interface StoredUser {
   middleName: string;
   /** ISO: YYYY-MM-DD. */
   dateOfBirth: string;
-  passwordHash: string;
+  /**
+   * Argon2id-хеш пароля или null: новые аккаунты создаются без пароля
+   * и входят только по коду из Telegram (решение владельца 30.11.2026).
+   */
+  passwordHash: string | null;
   /** Стабильный user_id карты клиента Тейка или null. */
   teycaClientId: string | null;
+  /** Привязанный чат Telegram (@prohook_app_bot): chat_id = user id. */
+  telegramChatId: string | null;
+  /** @username чата без собаки или null, если Telegram его не передал. */
+  telegramUsername: string | null;
+  /** Требовать код при входе по паролю; у passwordless всегда true. */
+  telegram2faEnabled: boolean;
   createdAt: string;
   updatedAt: string;
 }
@@ -45,11 +55,25 @@ const ARGON2_OPTIONS = {
 let file: UserFile | undefined;
 let queue: Promise<unknown> = Promise.resolve();
 
+/**
+ * Дописывает поля двухфакторки записям, созданным до её появления:
+ * у легаси-аккаунтов пароль есть, Telegram не привязан, код при входе
+ * включён.
+ */
+function normalizeUser(user: StoredUser): StoredUser {
+  if (user.telegramChatId === undefined) user.telegramChatId = null;
+  if (user.telegramUsername === undefined) user.telegramUsername = null;
+  if (user.telegram2faEnabled === undefined) user.telegram2faEnabled = true;
+  return user;
+}
+
 async function load(): Promise<UserFile> {
   if (file) return file;
   try {
     const parsed = JSON.parse(await readFile(USERS_FILE, "utf8")) as UserFile;
-    file = Array.isArray(parsed.users) ? parsed : { version: 1, users: [] };
+    file = Array.isArray(parsed.users)
+      ? { version: 1, users: parsed.users.map(normalizeUser) }
+      : { version: 1, users: [] };
   } catch {
     file = { version: 1, users: [] };
   }
@@ -107,13 +131,20 @@ export async function findUserByTeycaId(
   return data.users.find((user) => user.teycaClientId === teycaClientId);
 }
 
+/**
+ * Создаёт пользователя. Пароль опционален: новые аккаунты — passwordless
+ * (вход только по коду из Telegram), пароль есть только у легаси-записей
+ * и записей из тестового окружения.
+ */
 export async function createUser(profile: {
   phone: string;
   lastName: string;
   firstName: string;
   middleName: string;
   dateOfBirth: string;
-  password: string;
+  password?: string;
+  telegramChatId?: string;
+  telegramUsername?: string | null;
 }): Promise<StoredUser> {
   const data = await load();
   if (data.users.some((user) => user.phone === profile.phone))
@@ -126,8 +157,13 @@ export async function createUser(profile: {
     firstName: profile.firstName,
     middleName: profile.middleName,
     dateOfBirth: profile.dateOfBirth,
-    passwordHash: await hashPassword(profile.password),
+    passwordHash: profile.password
+      ? await hashPassword(profile.password)
+      : null,
     teycaClientId: null,
+    telegramChatId: profile.telegramChatId ?? null,
+    telegramUsername: profile.telegramUsername ?? null,
+    telegram2faEnabled: true,
     createdAt: now,
     updatedAt: now,
   };
@@ -138,7 +174,19 @@ export async function createUser(profile: {
 
 export async function updateUser(
   id: string,
-  patch: Partial<Pick<StoredUser, "teycaClientId">>,
+  patch: Partial<
+    Pick<
+      StoredUser,
+      | "teycaClientId"
+      | "passwordHash"
+      | "telegramChatId"
+      | "telegramUsername"
+      | "telegram2faEnabled"
+      | "lastName"
+      | "firstName"
+      | "middleName"
+    >
+  >,
 ): Promise<StoredUser | undefined> {
   const data = await load();
   const user = data.users.find((item) => item.id === id);
@@ -146,4 +194,12 @@ export async function updateUser(
   Object.assign(user, patch, { updatedAt: new Date().toISOString() });
   await persist(data);
   return user;
+}
+
+/** Пользователь по привязанному chat_id Telegram. */
+export async function findUserByTelegramChatId(
+  chatId: string,
+): Promise<StoredUser | undefined> {
+  const data = await load();
+  return data.users.find((user) => user.telegramChatId === chatId);
 }

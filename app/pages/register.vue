@@ -4,16 +4,20 @@ import { validateRegistration } from "~~/shared/utils/account";
 
 usePageSeo(
   "Регистрация",
-  "Создайте аккаунт ПроХук: бонусы, личные данные и доступ к каталогу 18+.",
+  "Создайте аккаунт ПроХук: бонусы, личные данные и доступ к каталогу 18+. Пароль не нужен — вход по коду из Telegram.",
 );
+
+// Регистрация без пароля (решение владельца 30.11.2026): профиль →
+// привязка Telegram через deep-link @prohook_app_bot → аккаунт создан,
+// вход дальше всегда по коду из чата.
+type Step = "profile" | "link";
+const step = ref<Step>("profile");
 const form = reactive({
   lastName: "",
   firstName: "",
   middleName: "",
   dateOfBirth: "",
   phone: "",
-  password: "",
-  passwordConfirm: "",
   consent: false,
 });
 const errors = ref<Record<string, string>>({});
@@ -21,8 +25,6 @@ const failure = ref("");
 const pending = ref(false);
 const formElement = ref<HTMLFormElement>();
 const route = useRoute();
-// Возврат на исходную страницу после регистрации (например, /reserve);
-// допускаются только same-origin пути — как в login.vue.
 const target = computed(() => {
   const redirect =
     typeof route.query.redirect === "string" ? route.query.redirect : "";
@@ -45,6 +47,56 @@ function onBirthInput(value: string) {
   form.dateOfBirth = formatted;
 }
 
+const deepLink = ref("");
+const pendingId = ref("");
+let pollTimer: ReturnType<typeof setTimeout> | undefined;
+let pollDeadline = 0;
+
+function stopPolling() {
+  if (pollTimer) clearTimeout(pollTimer);
+  pollTimer = undefined;
+}
+onBeforeUnmount(stopPolling);
+
+// Поллинг статуса: бот подтверждает deep-link → сервер создаёт аккаунт
+// и открывает сессию в этом же браузере.
+async function pollStatus() {
+  if (step.value !== "link" || !pendingId.value) return;
+  try {
+    const status = await $fetch<{
+      status: "pending" | "created" | "expired";
+      user?: SessionUser;
+      message?: string;
+    }>("/api/auth/register/status", {
+      query: { id: pendingId.value },
+      retry: 0,
+    });
+    if (status.status === "created" && status.user) {
+      stopPolling();
+      setSessionUser(status.user);
+      // Только технический факт успешной регистрации: персональные данные
+      // (ФИО, телефон, дата рождения) в аналитику не передаются.
+      trackEvent("account_registration_success");
+      await navigateTo(target.value);
+      return;
+    }
+    if (status.status === "expired") {
+      stopPolling();
+      failure.value =
+        status.message ??
+        "Время на подтверждение истекло. Начните регистрацию заново.";
+      return;
+    }
+  } catch {
+    // Сетевая ошибка — не срываем поллинг, попробуем в следующем цикле.
+  }
+  if (Date.now() < pollDeadline) pollTimer = setTimeout(pollStatus, 2500);
+  else {
+    failure.value =
+      "Время на подтверждение истекло. Начните регистрацию заново.";
+  }
+}
+
 async function submit() {
   if (pending.value) return;
   failure.value = "";
@@ -59,16 +111,24 @@ async function submit() {
   }
   pending.value = true;
   try {
-    const response = await $fetch<{ user: SessionUser }>("/api/auth/register", {
+    const response = await $fetch<{
+      status: string;
+      pendingId: string;
+      deepLink: string;
+      expiresAt: number;
+    }>("/api/auth/register", {
       method: "POST",
       body: validation.data,
       retry: 0,
     });
-    setSessionUser(response.user);
-    // Только технический факт успешной регистрации: персональные данные
-    // (ФИО, телефон, дата рождения) в аналитику не передаются.
-    trackEvent("account_registration_success");
-    await navigateTo(target.value);
+    deepLink.value = response.deepLink;
+    pendingId.value = response.pendingId;
+    pollDeadline = Math.min(
+      response.expiresAt + 10_000,
+      Date.now() + 16 * 60 * 1000,
+    );
+    step.value = "link";
+    pollTimer = setTimeout(pollStatus, 2500);
   } catch (error) {
     const response = error as {
       statusCode?: number;
@@ -94,6 +154,14 @@ async function submit() {
     pending.value = false;
   }
 }
+
+function backToProfile() {
+  stopPolling();
+  step.value = "profile";
+  pendingId.value = "";
+  deepLink.value = "";
+  failure.value = "";
+}
 </script>
 
 <template>
@@ -105,9 +173,11 @@ async function submit() {
       <h1 id="register-title">Регистрация</h1>
       <p class="auth-intro">
         Личный кабинет ПроХук: бонусы за покупки и изображения товаров для
-        совершеннолетних. Все поля обязательны.
+        совершеннолетних. Пароль не нужен — вход по коду из Telegram.
       </p>
+
       <form
+        v-if="step === 'profile'"
         ref="formElement"
         class="auth-form"
         novalidate
@@ -171,38 +241,17 @@ async function submit() {
             maxlength="32"
             :error="errors.phone"
           />
-          <UiField
-            v-model="form.password"
-            label="Пароль"
-            name="password"
-            type="password"
-            autocomplete="new-password"
-            placeholder="Минимум 8 символов"
-            required
-            maxlength="128"
-            :error="errors.password"
-          />
-          <UiField
-            v-model="form.passwordConfirm"
-            label="Подтверждение пароля"
-            name="passwordConfirm"
-            type="password"
-            autocomplete="new-password"
-            placeholder="Повторите пароль"
-            required
-            maxlength="128"
-            :error="errors.passwordConfirm"
-          />
           <div>
             <UiCheckbox
               v-model="form.consent"
               name="consent"
               required
-              label="Согласен(на) на обработку моих персональных данных (ФИО, дата рождения, телефон) для работы личного кабинета и бонусной программы."
+              label="Согласен(на) на обработку моих персональных данных (ФИО, дата рождения, телефон) для работы личного кабинета и бонусной программы, а также на отправку кодов входа в Telegram."
               :aria-invalid="!!errors.consent"
             />
             <p class="field__help register-consent">
-              Текст согласия —
+              Коды входа доставляет бот @prohook_app_bot (сервисы Telegram
+              находятся за пределами РФ). Текст согласия —
               <NuxtLink to="/personal-data"
                 >Согласие на обработку персональных данных</NuxtLink
               >, подробности —
@@ -224,13 +273,50 @@ async function submit() {
         </p>
         <div class="auth-actions">
           <UiButton type="submit" size="large" :loading="pending">{{
-            pending ? "Регистрируем…" : "Зарегистрироваться"
+            pending ? "Регистрируем…" : "Продолжить"
           }}</UiButton>
           <NuxtLink to="/login" class="auth-switch"
             >Уже есть аккаунт? Войти</NuxtLink
           >
         </div>
       </form>
+
+      <div v-else class="auth-form" aria-live="polite">
+        <h2 class="link-title">Привяжите Telegram</h2>
+        <ol class="link-steps">
+          <li>
+            Нажмите кнопку — откроется чат с ботом
+            <strong>@prohook_app_bot</strong> в Telegram.
+          </li>
+          <li>Отправьте готовое сообщение кнопкой <strong>Start</strong>.</li>
+          <li>
+            Вернитесь сюда — аккаунт создастся автоматически, и вы сразу войдёте
+            в кабинет.
+          </li>
+        </ol>
+        <p class="field__help">
+          Код привязки действует 15 минут. Коды входа дальше будут приходить в
+          этот чат.
+        </p>
+        <div class="auth-actions">
+          <a
+            class="button button--large"
+            :href="deepLink"
+            target="_blank"
+            rel="noopener"
+            >Открыть Telegram</a
+          >
+          <UiButton variant="secondary" size="large" @click="backToProfile"
+            >Назад</UiButton
+          >
+        </div>
+        <p v-if="failure" role="alert" class="auth-failure">
+          {{ failure }}
+        </p>
+        <p class="caption link-waiting" role="status">
+          Ждём подтверждения из Telegram…
+        </p>
+      </div>
     </section>
   </UiContainer>
 </template>
@@ -284,6 +370,19 @@ async function submit() {
 }
 .register-consent {
   margin-top: 10px;
+}
+.link-title {
+  font-size: 20px;
+  margin: 0 0 16px;
+}
+.link-steps {
+  margin: 0 0 16px;
+  padding-left: 20px;
+  display: grid;
+  gap: 8px;
+}
+.link-waiting {
+  margin-top: 20px;
 }
 @media (max-width: 479px) {
   .auth-actions > .button {

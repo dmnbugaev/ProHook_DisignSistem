@@ -76,6 +76,11 @@ export default defineNuxtConfig({
       // server-side (server/services/smartcaptcha.ts), здесь его нет.
       // Переменная окружения: NUXT_PUBLIC_SMARTCAPTCHA_CLIENT_KEY.
       smartCaptchaClientKey: "",
+      // Домен cookie для субдомена id.прохук.рф: сессия, возрастной гейт и
+      // согласие должны жить на .прохук.рф (punycode), чтобы вход на
+      // id.* действовал на основном домене. Переменная окружения:
+      // NUXT_PUBLIC_COOKIE_DOMAIN. Пусто (dev/e2e) — host-only cookie.
+      cookieDomain: "",
     },
     moyskladToken: "",
     telegramBotToken: "",

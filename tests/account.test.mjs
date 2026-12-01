@@ -21,6 +21,8 @@ const {
   isAdult,
   pluralBonus,
   toSessionUser,
+  passwordError,
+  passwordConfirmError,
 } = account;
 
 const valid = {
@@ -80,8 +82,10 @@ test("registration validation: full pass with trimming", () => {
   assert.equal(result.data.phone, "79991234567");
   assert.equal(result.data.dateOfBirth, "2000-01-01");
   assert.equal(result.data.lastName, "Иванов");
-  // Тело запроса должно нести подтверждение пароля — сервер сверяет сам.
-  assert.equal(result.data.passwordConfirm, "secret123");
+  // Регистрация без пароля (решение владельца 30.11.2026): парольных
+  // полей в профиле больше нет.
+  assert.equal("password" in result.data, false);
+  assert.equal("passwordConfirm" in result.data, false);
 });
 
 test("registration validation rejects bad input", () => {
@@ -96,9 +100,6 @@ test("registration validation rejects bad input", () => {
     { ...valid, phone: "12345" },
     { ...valid, phone: "" },
     { ...valid, dateOfBirth: "31.02.2000" },
-    { ...valid, password: "short" },
-    { ...valid, password: "        " },
-    { ...valid, passwordConfirm: "different" },
     { ...valid, consent: false },
     { ...valid, consent: "true" },
   ]) {
@@ -118,12 +119,29 @@ test("registration validation rejects bad input", () => {
     }).errors.dateOfBirth,
     "Дата рождения не может быть в будущем.",
   );
-  // Несовпадение паролей — отдельная ошибка подтверждения.
+});
+
+test("password policy: восстановление пароля и легаси-вход", () => {
+  assert.equal(passwordError("secret123"), undefined);
   assert.equal(
-    validateRegistration({ ...valid, passwordConfirm: "nope12345" }).errors
-      .passwordConfirm,
+    passwordError(""),
+    "Пароль должен содержать минимум 8 символов.",
+  );
+  assert.equal(
+    passwordError("short"),
+    "Пароль должен содержать минимум 8 символов.",
+  );
+  assert.equal(
+    passwordError("        "),
+    "Пароль не может состоять из пробелов.",
+  );
+  assert.equal(passwordError("x".repeat(129)), "Пароль: до 128 символов.");
+  assert.equal(passwordConfirmError("secret123", ""), "Повторите пароль.");
+  assert.equal(
+    passwordConfirmError("secret123", "different"),
     "Пароли не совпадают.",
   );
+  assert.equal(passwordConfirmError("secret123", "secret123"), undefined);
 });
 
 test("login validation normalizes phone", () => {
@@ -158,6 +176,35 @@ test("pluralBonus and toSessionUser shape", () => {
   assert.equal(session.canViewProductImages, false);
   assert.equal(session.teycaLinked, false);
   assert.equal("passwordHash" in session, false);
+  // Двухфакторка в клиентской форме: запись без полей — значения по
+  // умолчанию (без пароля, без привязки, код при входе включён).
+  assert.equal(session.hasPassword, false);
+  assert.deepEqual(session.telegram2fa, {
+    linked: false,
+    enabled: true,
+    username: null,
+  });
+  // Привязанный аккаунт с паролем: linked + username попадают в форму.
+  const linked = toSessionUser({
+    id: "u2",
+    phone: "79991234567",
+    lastName: "Иванов",
+    firstName: "Иван",
+    middleName: "Иванович",
+    dateOfBirth: "2000-01-01",
+    teycaClientId: null,
+    passwordHash: "$argon2id$…",
+    telegramChatId: "6939112736",
+    telegramUsername: "prohook_user",
+    telegram2faEnabled: false,
+    createdAt: "2026-01-01T00:00:00.000Z",
+  });
+  assert.equal(linked.hasPassword, true);
+  assert.deepEqual(linked.telegram2fa, {
+    linked: true,
+    enabled: false,
+    username: "prohook_user",
+  });
 });
 
 // ---- хранилища пользователей и сессий ----------------------------------

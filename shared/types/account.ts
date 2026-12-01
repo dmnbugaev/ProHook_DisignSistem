@@ -1,4 +1,18 @@
 /**
+ * Состояние двухфакторной аутентификации через Telegram (@prohook_app_bot).
+ * Коды входа и восстановления пароля уходят в привязанный чат; чат привязывает
+ * только сам пользователь в кабинете (или при регистрации).
+ */
+export interface SessionTelegram {
+  /** Чат привязан: доступен вход по коду и восстановление пароля. */
+  linked: boolean;
+  /** Требовать код при входе по паролю (у passwordless-аккаунтов всегда true). */
+  enabled: boolean;
+  /** @username чата без собаки или null, если Telegram не передал имя. */
+  username: string | null;
+}
+
+/**
  * Публичная (клиентская) форма пользователя сессии.
  * Пароль, хеш и внутренние поля хранилища сюда не попадают.
  */
@@ -20,6 +34,9 @@ export interface SessionUser {
   canViewProductImages: boolean;
   /** Связь с картой клиента Тейка установлена. */
   teycaLinked: boolean;
+  /** Пароль установлен (false = вход только по коду из Telegram). */
+  hasPassword: boolean;
+  telegram2fa: SessionTelegram;
   createdAt: string;
 }
 

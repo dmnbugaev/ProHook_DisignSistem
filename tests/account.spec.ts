@@ -1,5 +1,12 @@
 import { test, expect, type Page } from "@playwright/test";
 
+// Аккаунты: регистрация без пароля (вход по коду Telegram), двухшаговый
+// вход легаси-аккаунтов, привязка Telegram, личный кабинет. Бота
+// @prohook_app_bot в e2e подменяет тестовый вызов внутреннего эндпоинта
+// /api/internal/telegram/link с сервисным секретом из playwright.config
+// (TELEGRAM_LINK_SECRET=e2e-telegram-link-secret); коды входа фиксированные
+// (AUTH_TEST_FIXED_CODE, работает только при TELEGRAM_SILENT=1).
+
 // Уникальные телефоны на прогон: файловое хранилище аккаунтов переживает
 // перезапуски dev-сервера в пределах тестового каталога. Случайный старт
 // обязателен: параллельные воркеры, засеянные от Date.now() в одну
@@ -9,6 +16,12 @@ function uniquePhone() {
   phoneSeed += 137;
   const digits = String(phoneSeed);
   return `+7 (${digits.slice(1, 4)}) ${digits.slice(4, 7)}-${digits.slice(7, 9)}-${digits.slice(9)}`;
+}
+
+// Один Telegram-чат привязывается к одному аккаунту — chat_id тоже
+// уникальный на регистрацию.
+function uniqueChatId() {
+  return String(70000000000 + Math.floor(Math.random() * 999999999));
 }
 
 const ADULT = "01.01.2000";
@@ -56,6 +69,28 @@ async function openAuthPage(page: Page, path: string) {
   );
 }
 
+/** Роль бота: подтверждает deep-link привязки (код из ссылки). */
+async function confirmTelegramLink(page: Page, deepLink: string) {
+  const startPayload = /start=link-([^?]+)/.exec(deepLink)?.[1];
+  expect(startPayload).toBeTruthy();
+  const confirmation = await page.request.post("/api/internal/telegram/link", {
+    headers: { "x-service-token": "e2e-telegram-link-secret" },
+    data: {
+      code: startPayload,
+      chatId: uniqueChatId(),
+      username: "e2e_user",
+      firstName: "Иван",
+    },
+  });
+  expect(confirmation.status()).toBe(200);
+  const payload = await confirmation.json();
+  expect(payload.ok, payload.message).toBe(true);
+}
+
+/**
+ * Регистрация через UI: профиль без пароля → шаг «Привяжите Telegram» →
+ * подтверждение deep-link ролью бота → поллинг доводит до /account.
+ */
 async function register(page: Page, overrides: Record<string, string> = {}) {
   const phone = overrides.phone ?? uniquePhone();
   const dateOfBirth = overrides.dateOfBirth ?? ADULT;
@@ -70,22 +105,48 @@ async function register(page: Page, overrides: Record<string, string> = {}) {
     .getByLabel("Дата рождения", { exact: true })
     .fill(dateOfBirth.replace(/\D/g, ""));
   await page.getByLabel("Телефон", { exact: true }).fill(phone);
-  await page
-    .getByLabel("Пароль", { exact: true })
-    .fill(overrides.password ?? "secret123");
-  await page
-    .getByLabel("Подтверждение пароля")
-    .fill(overrides.passwordConfirm ?? overrides.password ?? "secret123");
   await page.getByLabel(/Согласен\(на\) на обработку/).check();
-  await page.getByRole("button", { name: "Зарегистрироваться" }).click();
+  await page.getByRole("button", { name: "Продолжить" }).click();
+  // Шаг привязки: играем роль бота, поллинг страницы сам доводит до /account.
+  await expect(
+    page.getByRole("link", { name: "Открыть Telegram" }),
+  ).toBeVisible({ timeout: 15000 });
+  const deepLink = await page
+    .getByRole("link", { name: "Открыть Telegram" })
+    .getAttribute("href");
+  expect(deepLink).toBeTruthy();
+  await confirmTelegramLink(page, deepLink as string);
   return { phone, dateOfBirth };
 }
 
-async function login(page: Page, phone: string, password: string) {
-  await openAuthPage(page, "/login");
-  await page.getByLabel("Телефон", { exact: true }).fill(phone);
-  await page.getByLabel("Пароль", { exact: true }).fill(password);
-  await page.getByRole("button", { name: "Войти", exact: true }).click();
+/** Легаси-аккаунт с паролем (ветка e2e-регистрации, без Telegram). */
+async function registerLegacyApi(
+  page: Page,
+  overrides: Record<string, string> = {},
+) {
+  const phone = overrides.phone ?? uniquePhone();
+  const birthYear = new Date().getUTCFullYear() - 30;
+  // Отдельный контекст запроса: сессия из ответа не должна логинить
+  // браузерный контекст — иначе напоминание о 2FA закроет страницы.
+  const isolated = await page.context().browser()!.newContext();
+  try {
+    const registration = await isolated.request.post("/api/auth/register", {
+      data: {
+        lastName: "Иванов",
+        firstName: "Иван",
+        middleName: "Иванович",
+        dateOfBirth: `${birthYear}-01-01`,
+        phone,
+        password: overrides.password ?? "secret123",
+        passwordConfirm: overrides.password ?? "secret123",
+        consent: true,
+      },
+    });
+    expect(registration.status()).toBe(200);
+  } finally {
+    await isolated.close();
+  }
+  return { phone };
 }
 
 async function confirmAge(page: Page, path = "/catalog") {
@@ -119,7 +180,7 @@ test("registration creates a session and opens the account", async ({
   page,
 }) => {
   const { phone } = await register(page);
-  await expect(page).toHaveURL(/\/account$/, { timeout: 15000 });
+  await expect(page).toHaveURL(/\/account$/, { timeout: 20000 });
   await expect(
     page.getByRole("heading", { name: "Личный кабинет" }),
   ).toBeVisible();
@@ -138,13 +199,17 @@ test("registration creates a session and opens the account", async ({
   await expect(page.locator(".account-profile")).toContainText(
     `+7 ${normalized.slice(1, 4)} ${normalized.slice(4, 7)}-${normalized.slice(7, 9)}-${normalized.slice(9)}`,
   );
+  // Безопасность: Telegram уже привязан (регистрация идёт через него),
+  // пароля нет.
+  await expect(page.locator("#security")).toContainText("@e2e_user");
+  await expect(page.locator("#security")).toContainText("пароль не установлен");
 });
 
 test("session survives page reload", async ({ page }) => {
   const { phone } = await register(page);
   // Клиентская навигация после submit асинхронна — ждём /account,
   // иначе reload перезагрузит ещё /register.
-  await expect(page).toHaveURL(/\/account$/, { timeout: 15000 });
+  await expect(page).toHaveURL(/\/account$/, { timeout: 20000 });
   await page.reload();
   await expect(page.locator(".account-greeting")).toContainText("Иван");
   const me = await page.request.get("/api/auth/me");
@@ -153,7 +218,7 @@ test("session survives page reload", async ({ page }) => {
 
 test("registration validates required fields", async ({ page }) => {
   await openAuthPage(page, "/register");
-  await page.getByRole("button", { name: "Зарегистрироваться" }).click();
+  await page.getByRole("button", { name: "Продолжить" }).click();
   await expect(page.getByText("Укажите фамилию.")).toBeVisible();
   await expect(page.getByText("Укажите имя.")).toBeVisible();
   await expect(page.getByText("Укажите отчество.")).toBeVisible();
@@ -164,41 +229,46 @@ test("registration validates required fields", async ({ page }) => {
     page.getByText("Укажите телефон в формате +7 (999) 123-45-67."),
   ).toBeVisible();
   await expect(
-    page.getByText("Пароль должен содержать минимум 8 символов."),
-  ).toBeVisible();
-  await expect(
     page.getByText("Подтвердите согласие на обработку персональных данных."),
   ).toBeVisible();
   await expect(page).toHaveURL(/\/register$/);
 });
 
-test("registration rejects bad phone, weak password, mismatch and future date", async ({
-  page,
-}) => {
-  await register(page, { phone: "12345" });
+test("registration rejects bad phone and future date", async ({ page }) => {
+  // Плохой телефон: ошибки полей, дальше шага профиля не уходим.
+  await openAuthPage(page, "/register");
+  await page.getByLabel("Фамилия").fill("Иванов");
+  await page.getByLabel("Имя", { exact: true }).fill("Иван");
+  await page.getByLabel("Отчество").fill("Иванович");
+  await page.getByLabel("Дата рождения", { exact: true }).fill("01012000");
+  await page.getByLabel("Телефон", { exact: true }).fill("12345");
+  await page.getByLabel(/Согласен\(на\) на обработку/).check();
+  await page.getByRole("button", { name: "Продолжить" }).click();
   await expect(
     page.getByText("Укажите телефон в формате +7 (999) 123-45-67."),
   ).toBeVisible();
   await expect(page).toHaveURL(/\/register$/);
 
-  await register(page, { password: "short", passwordConfirm: "short" });
-  await expect(
-    page.getByText("Пароль должен содержать минимум 8 символов."),
-  ).toBeVisible();
-
-  await register(page, { passwordConfirm: "different1" });
-  await expect(page.getByText("Пароли не совпадают.")).toBeVisible();
-
   const nextYear = new Date();
   nextYear.setFullYear(nextYear.getFullYear() + 1);
-  await register(page, {
-    dateOfBirth: nextYear
-      .toISOString()
-      .slice(0, 10)
-      .split("-")
-      .reverse()
-      .join("."),
-  });
+  await openAuthPage(page, "/register");
+  await page.getByLabel("Фамилия").fill("Иванов");
+  await page.getByLabel("Имя", { exact: true }).fill("Иван");
+  await page.getByLabel("Отчество").fill("Иванович");
+  await page
+    .getByLabel("Дата рождения", { exact: true })
+    .fill(
+      nextYear
+        .toISOString()
+        .slice(0, 10)
+        .split("-")
+        .reverse()
+        .join(".")
+        .replace(/\D/g, ""),
+    );
+  await page.getByLabel("Телефон", { exact: true }).fill(uniquePhone());
+  await page.getByLabel(/Согласен\(на\) на обработку/).check();
+  await page.getByRole("button", { name: "Продолжить" }).click();
   await expect(
     page.getByText("Дата рождения не может быть в будущем."),
   ).toBeVisible();
@@ -208,26 +278,63 @@ test("duplicate phone is rejected without account enumeration", async ({
   page,
 }) => {
   const { phone } = await register(page);
-  await expect(page).toHaveURL(/\/account$/, { timeout: 15000 });
+  await expect(page).toHaveURL(/\/account$/, { timeout: 20000 });
   await page.getByRole("button", { name: "Выйти" }).click();
   await expect(page).toHaveURL(/\/login$/);
-  await register(page, { phone });
+  // Повторная регистрация того же номера — явный 409 на шаге профиля.
+  await openAuthPage(page, "/register");
+  await page.getByLabel("Фамилия").fill("Иванов");
+  await page.getByLabel("Имя", { exact: true }).fill("Иван");
+  await page.getByLabel("Отчество").fill("Иванович");
+  await page.getByLabel("Дата рождения", { exact: true }).fill("01012000");
+  await page.getByLabel("Телефон", { exact: true }).fill(phone);
+  await page.getByLabel(/Согласен\(на\) на обработку/).check();
+  await page.getByRole("button", { name: "Продолжить" }).click();
   await expect(
     page.getByText("Регистрация с этим номером недоступна"),
   ).toBeVisible();
   await expect(page).toHaveURL(/\/register$/);
 });
 
-test("login with correct and wrong password", async ({ page }) => {
+test("passwordless account logs in with the Telegram code", async ({
+  page,
+}) => {
   const { phone } = await register(page);
+  await expect(page).toHaveURL(/\/account$/, { timeout: 20000 });
   await page.getByRole("button", { name: "Выйти" }).click();
   await expect(page).toHaveURL(/\/login$/);
 
-  await login(page, phone, "wrong-password");
+  await openAuthPage(page, "/login");
+  await page.getByLabel("Телефон", { exact: true }).fill(phone);
+  await page.getByRole("button", { name: "Продолжить" }).click();
+  // Пароля у аккаунта нет: сервер сразу просит код (фиксированный в e2e).
+  await expect(page.getByLabel("Код из Telegram")).toBeVisible({
+    timeout: 15000,
+  });
+  // Неверный код отклоняется без сессии.
+  await page.getByLabel("Код из Telegram").fill("000001");
+  await page.getByRole("button", { name: "Подтвердить код" }).click();
+  await expect(page.getByText("Неверный код.")).toBeVisible();
+  await expect(page).toHaveURL(/\/login$/);
+
+  await page.getByLabel("Код из Telegram").fill("123456");
+  await page.getByRole("button", { name: "Подтвердить код" }).click();
+  await expect(page).toHaveURL(/\/account$/, { timeout: 15000 });
+  await expect(page.locator(".account-greeting")).toContainText("Иван");
+});
+
+test("login with correct and wrong password", async ({ page }) => {
+  const { phone } = await registerLegacyApi(page);
+  await openAuthPage(page, "/login");
+  await page.getByLabel("Телефон", { exact: true }).fill(phone);
+  await page.getByRole("button", { name: "Продолжить" }).click();
+  await page.getByLabel("Пароль", { exact: true }).fill("wrong-password");
+  await page.getByRole("button", { name: "Войти", exact: true }).click();
   await expect(page.getByText("Неверный телефон или пароль.")).toBeVisible();
   await expect(page).toHaveURL(/\/login$/);
 
-  await login(page, phone, "secret123");
+  await page.getByLabel("Пароль", { exact: true }).fill("secret123");
+  await page.getByRole("button", { name: "Войти", exact: true }).click();
   await expect(page).toHaveURL(/\/account$/, { timeout: 15000 });
   await expect(page.locator(".account-greeting")).toContainText("Иван");
 });
@@ -267,7 +374,7 @@ test("loyalty block reports unavailability when Teyca is not configured", async 
 }) => {
   test.slow();
   await register(page);
-  await expect(page).toHaveURL(/\/account$/, { timeout: 15000 });
+  await expect(page).toHaveURL(/\/account$/, { timeout: 20000 });
   await expect(
     page.getByText(
       "Не удалось загрузить информацию о бонусах. Попробуйте позже.",
@@ -303,7 +410,7 @@ test("loyalty block shows balance, level and discount from Teyca", async ({
     });
   });
   await register(page);
-  await expect(page).toHaveURL(/\/account$/, { timeout: 15000 });
+  await expect(page).toHaveURL(/\/account$/, { timeout: 20000 });
   await expect(page.locator(".account-bonus")).toContainText("1250", {
     timeout: 15000,
   });
@@ -327,7 +434,7 @@ test("loyalty block explains a missing Teyca card without retry", async ({
     });
   });
   await register(page);
-  await expect(page).toHaveURL(/\/account$/, { timeout: 15000 });
+  await expect(page).toHaveURL(/\/account$/, { timeout: 20000 });
   await expect(
     page.getByText("Бонусная карта пока не привязана", { exact: false }),
   ).toBeVisible({ timeout: 15000 });
@@ -340,7 +447,7 @@ test("loyalty block survives an expired session", async ({ page }) => {
     await route.fulfill({ status: 401, contentType: "application/json" });
   });
   await register(page);
-  await expect(page).toHaveURL(/\/account$/, { timeout: 15000 });
+  await expect(page).toHaveURL(/\/account$/, { timeout: 20000 });
   await expect(
     page.getByText("Сессия истекла. Войдите заново, чтобы увидеть бонусы."),
   ).toBeVisible({ timeout: 15000 });
@@ -384,7 +491,7 @@ test("anonymous catalog hides regulated product images server-side", async ({
 
 test("adult session unlocks product images", async ({ page }) => {
   await register(page, { dateOfBirth: birthdayExact18() });
-  await expect(page).toHaveURL(/\/account$/, { timeout: 15000 });
+  await expect(page).toHaveURL(/\/account$/, { timeout: 20000 });
   await page.goto("/");
   await expect(page.locator(".floating-scene__item img")).toHaveCount(11);
   await page.emulateMedia({ reducedMotion: "reduce" });
@@ -424,7 +531,7 @@ test("under-18 account keeps catalog text but never images", async ({
   page,
 }) => {
   await register(page, { dateOfBirth: birthdayUnder18() });
-  await expect(page).toHaveURL(/\/account$/, { timeout: 15000 });
+  await expect(page).toHaveURL(/\/account$/, { timeout: 20000 });
   await expect(
     page.getByText(
       "Изображения товаров доступны только совершеннолетним пользователям.",
@@ -459,14 +566,19 @@ test("under-18 account keeps catalog text but never images", async ({
 test("register and login forms work on mobile viewport", async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 844 });
   const { phone } = await register(page, { firstName: "Пётр" });
-  await expect(page).toHaveURL(/\/account$/, { timeout: 15000 });
+  await expect(page).toHaveURL(/\/account$/, { timeout: 20000 });
   await expect(page.locator(".account-greeting")).toContainText("Пётр");
   // Иконка аккаунта в шапке доступна без горизонтальной прокрутки.
   const link = page.locator(".account-link");
   await expect(link).toBeVisible();
   await expect(await link.boundingBox()).toBeTruthy();
   await page.getByRole("button", { name: "Выйти" }).click();
-  await login(page, phone, "secret123");
+  // Пётр passwordless — кодовый вход на мобильной ширине.
+  await openAuthPage(page, "/login");
+  await page.getByLabel("Телефон", { exact: true }).fill(phone);
+  await page.getByRole("button", { name: "Продолжить" }).click();
+  await page.getByLabel("Код из Telegram").fill("123456");
+  await page.getByRole("button", { name: "Подтвердить код" }).click();
   await expect(page).toHaveURL(/\/account$/, { timeout: 15000 });
 });
 
@@ -486,6 +598,18 @@ test("auth endpoints reject cross-site and non-JSON requests", async ({
     data: "x",
   });
   expect(notJson.status()).toBe(415);
-  // Некорректный JSON проверяется на уровне JSON.parse в guardJsonRequest
-  // (см. unit-паттерн partnership); транспорт Playwright экранирует строку.
+  // Внутренний эндпоинт привязки без сервисного секрета — 403.
+  const noSecret = await request.post("/api/internal/telegram/link", {
+    headers: { "content-type": "application/json" },
+    data: { code: "x".repeat(30), chatId: "6939112736" },
+  });
+  expect(noSecret.status()).toBe(403);
+  const badSecret = await request.post("/api/internal/telegram/link", {
+    headers: {
+      "content-type": "application/json",
+      "x-service-token": "wrong-secret",
+    },
+    data: { code: "x".repeat(30), chatId: "6939112736" },
+  });
+  expect(badSecret.status()).toBe(403);
 });

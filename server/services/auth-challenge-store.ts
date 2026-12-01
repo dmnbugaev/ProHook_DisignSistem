@@ -1,0 +1,266 @@
+import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
+import { randomUUID } from "node:crypto";
+import { resolve } from "node:path";
+import type { RegistrationProfile } from "../../shared/utils/account";
+
+/**
+ * Одноразовые задачи идентификации: коды входа/восстановления, ожидающие
+ * привязки Telegram (кабинет) и незавершённые регистрации (deep-link).
+ * В хранилище попадает только SHA-256 кода/токена — утечка файла не даёт
+ * ни кодов, ни чужих чатов. TTL короткий; истёкшие записи чистятся при
+ * каждой записи, как в session-store.
+ */
+export type AuthChallengeKind =
+  "login-code" | "reset-code" | "link" | "register";
+
+export interface AuthChallenge {
+  id: string;
+  kind: AuthChallengeKind;
+  /** Для login-code/reset-code/link — пользователь, для register — null. */
+  userId: string | null;
+  /** Профиль незавершённой регистрации (kind === "register"). */
+  profile: RegistrationProfile | null;
+  /** SHA-256 кода (6 цифр) или токена deep-link, hex. */
+  secretHash: string;
+  /** Заполненный chat_id после подтверждения ботом (link/register). */
+  chatId: string | null;
+  attempts: number;
+  resends: number;
+  lastSentAt: string | null;
+  createdAt: string;
+  expiresAt: number;
+}
+
+interface ChallengeFile {
+  version: 1;
+  challenges: AuthChallenge[];
+}
+
+const DATA_DIR = resolve(
+  process.cwd(),
+  process.env.ACCOUNT_DATA_DIR || ".data/account",
+);
+const FILE = resolve(DATA_DIR, "auth-challenges.json");
+
+/** Код входа/восстановления действует 10 минут. */
+export const CODE_TTL_MS = 10 * 60 * 1000;
+/** Ожидание привязки Telegram (кабинет/регистрация) — 15 минут. */
+export const LINK_TTL_MS = 15 * 60 * 1000;
+export const MAX_VERIFY_ATTEMPTS = 5;
+export const MAX_RESENDS = 3;
+export const RESEND_COOLDOWN_MS = 60 * 1000;
+
+let file: ChallengeFile | undefined;
+let queue: Promise<unknown> = Promise.resolve();
+
+async function load(): Promise<ChallengeFile> {
+  if (file) return file;
+  try {
+    const parsed = JSON.parse(await readFile(FILE, "utf8")) as ChallengeFile;
+    file = Array.isArray(parsed.challenges)
+      ? parsed
+      : { version: 1, challenges: [] };
+  } catch {
+    file = { version: 1, challenges: [] };
+  }
+  return file;
+}
+
+function persist(next: ChallengeFile): Promise<void> {
+  const run = async () => {
+    await mkdir(DATA_DIR, { recursive: true, mode: 0o700 });
+    const temp = `${FILE}.${randomUUID()}.tmp`;
+    await writeFile(temp, JSON.stringify(next), { mode: 0o600 });
+    await rename(temp, FILE);
+  };
+  queue = queue.then(run, run);
+  return queue as Promise<void>;
+}
+
+/** Челлендж ещё жив (TTL не истёк). */
+export function isAlive(
+  challenge: AuthChallenge | undefined,
+  now = Date.now(),
+): challenge is AuthChallenge {
+  return !!challenge && challenge.expiresAt > now;
+}
+
+async function aliveById(id: string): Promise<AuthChallenge | undefined> {
+  const data = await load();
+  const challenge = data.challenges.find((item) => item.id === id);
+  return isAlive(challenge) ? challenge : undefined;
+}
+
+/**
+ * Создаёт челлендж с кодом (login-code/reset-code) и гасит прежние
+ * незакрытые челленджи того же вида для этого пользователя: код всегда
+ * ровно один.
+ */
+export async function createCodeChallenge(
+  kind: "login-code" | "reset-code",
+  userId: string,
+  secretHash: string,
+  now = Date.now(),
+): Promise<AuthChallenge> {
+  const data = await load();
+  data.challenges = data.challenges.filter(
+    (item) =>
+      !(item.kind === kind && item.userId === userId) && item.expiresAt > now,
+  );
+  const challenge: AuthChallenge = {
+    id: randomUUID(),
+    kind,
+    userId,
+    profile: null,
+    secretHash,
+    chatId: null,
+    attempts: 0,
+    resends: 0,
+    lastSentAt: new Date(now).toISOString(),
+    createdAt: new Date(now).toISOString(),
+    expiresAt: now + CODE_TTL_MS,
+  };
+  data.challenges.push(challenge);
+  await persist(data);
+  return challenge;
+}
+
+/** Ожидающая привязка Telegram (кабинет) или регистрация (deep-link). */
+export async function createLinkChallenge(
+  kind: "link" | "register",
+  secretHash: string,
+  options: { userId?: string; profile?: RegistrationProfile } = {},
+  now = Date.now(),
+): Promise<AuthChallenge> {
+  const data = await load();
+  const nowIso = new Date(now).toISOString();
+  if (kind === "link" && options.userId) {
+    // Один активный запрос привязки на пользователя.
+    data.challenges = data.challenges.filter(
+      (item) =>
+        !(item.kind === "link" && item.userId === options.userId) &&
+        item.expiresAt > now,
+    );
+  }
+  const challenge: AuthChallenge = {
+    id: randomUUID(),
+    kind,
+    userId: options.userId ?? null,
+    profile: options.profile ?? null,
+    secretHash,
+    chatId: null,
+    attempts: 0,
+    resends: 0,
+    lastSentAt: nowIso,
+    createdAt: nowIso,
+    expiresAt: now + LINK_TTL_MS,
+  };
+  data.challenges.push(challenge);
+  await persist(data);
+  return challenge;
+}
+
+export async function findChallenge(
+  id: string,
+): Promise<AuthChallenge | undefined> {
+  if (!/^[a-f0-9-]{36}$/.test(id)) return undefined;
+  return aliveById(id);
+}
+
+/** Поиск по секрету (хеш кода/токена) — путь подтверждения от бота. */
+export async function findChallengeBySecret(
+  kind: AuthChallengeKind,
+  secretHash: string,
+): Promise<AuthChallenge | undefined> {
+  const data = await load();
+  const challenge = data.challenges.find(
+    (item) =>
+      item.kind === kind &&
+      item.secretHash === secretHash &&
+      item.expiresAt > Date.now(),
+  );
+  return challenge;
+}
+
+/** Отметка неудачной попытки ввода кода. */
+export async function recordVerifyAttempt(
+  id: string,
+): Promise<AuthChallenge | undefined> {
+  const data = await load();
+  const challenge = data.challenges.find((item) => item.id === id);
+  if (!challenge || !isAlive(challenge)) return undefined;
+  challenge.attempts += 1;
+  await persist(data);
+  return challenge;
+}
+
+/** Повторная отправка кода: значение кода меняется (plaintext не хранится). */
+export async function recordResend(
+  id: string,
+  secretHash: string,
+  now = Date.now(),
+): Promise<AuthChallenge | undefined> {
+  const data = await load();
+  const challenge = data.challenges.find((item) => item.id === id);
+  if (!challenge || !isAlive(challenge)) return undefined;
+  challenge.resends += 1;
+  challenge.secretHash = secretHash;
+  challenge.lastSentAt = new Date(now).toISOString();
+  await persist(data);
+  return challenge;
+}
+
+/** Успешное подтверждение: челлендж закрывается. */
+export async function consumeChallenge(id: string): Promise<void> {
+  const data = await load();
+  const before = data.challenges.length;
+  data.challenges = data.challenges.filter((item) => item.id !== id);
+  if (data.challenges.length !== before) await persist(data);
+}
+
+/**
+ * Бот подтвердил deep-link: чат запоминается в челлендже. Сам челлендж
+ * не закрывается — его закроет поллинг создателя (кабинет/регистрация),
+ * чтобы сессия началась в том же браузере.
+ */
+export async function attachChatToChallenge(
+  id: string,
+  chatId: string,
+): Promise<void> {
+  const data = await load();
+  const challenge = data.challenges.find((item) => item.id === id);
+  if (!challenge) return;
+  challenge.chatId = chatId;
+  await persist(data);
+}
+
+/** Завершённая регистрация: челлендж получает id созданного пользователя. */
+export async function attachUserToChallenge(
+  id: string,
+  userId: string,
+): Promise<void> {
+  const data = await load();
+  const challenge = data.challenges.find((item) => item.id === id);
+  if (!challenge) return;
+  challenge.userId = userId;
+  await persist(data);
+}
+
+/** Живые челленджи пользователя данного вида (поллинг статуса привязки). */
+export async function findLiveChallengesByUser(
+  userId: string,
+  kind: AuthChallengeKind,
+): Promise<AuthChallenge[]> {
+  const data = await load();
+  return data.challenges.filter(
+    (item) => item.kind === kind && item.userId === userId && isAlive(item),
+  );
+}
+
+/** Удаление челленджа (отмена запроса привязки из кабинета). */
+export async function deleteChallenge(id: string): Promise<void> {
+  const data = await load();
+  const before = data.challenges.length;
+  data.challenges = data.challenges.filter((item) => item.id !== id);
+  if (data.challenges.length !== before) await persist(data);
+}

@@ -7,9 +7,13 @@
  * tests/legal.spec.ts).
  */
 export function useAgeConfirmed() {
+  // Домен из runtime config: на проде cookie живёт на .прохук.рф, чтобы
+  // подтверждение 18+ действовало и на субдомене id.прохук.рф (вход).
+  const domain = useRuntimeConfig().public.cookieDomain || undefined;
   const ageCookie = useCookie<boolean | null>("prohook-age-confirmed", {
     maxAge: 60 * 60 * 24 * 365,
     sameSite: "lax",
+    domain,
   });
   return useState("age-confirmed", () => ageCookie.value === true);
 }

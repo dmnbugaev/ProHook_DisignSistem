@@ -15,9 +15,13 @@ import {
 } from "~~/shared/analytics/consent";
 
 export function useConsentSettings() {
+  // Домен из runtime config: решение по cookie действует на всём домене,
+  // включая субдомен id.прохук.рф (страницы входа/регистрации).
+  const domain = useRuntimeConfig().public.cookieDomain || undefined;
   const cookie = useCookie<ConsentState | null>(CONSENT_COOKIE_NAME, {
     maxAge: CONSENT_COOKIE_MAX_AGE,
     sameSite: "lax",
+    domain,
   });
   const decision = useState<ConsentState | null>(
     "cookie-consent-decision",

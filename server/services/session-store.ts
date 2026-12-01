@@ -100,3 +100,17 @@ export async function deleteSession(token: string): Promise<void> {
   );
   if (data.sessions.length !== before) await persist(data);
 }
+
+/**
+ * Полная инвалидация сессий пользователя: после сброса пароля все
+ * прежние входы теряют силу (чужие устройства разлогиниваются).
+ */
+export async function deleteUserSessions(userId: string): Promise<void> {
+  const data = await load();
+  const now = Date.now();
+  const before = data.sessions.length;
+  data.sessions = data.sessions.filter(
+    (session) => session.userId !== userId && session.expiresAt > now,
+  );
+  if (data.sessions.length !== before) await persist(data);
+}

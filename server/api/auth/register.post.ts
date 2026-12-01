@@ -1,15 +1,30 @@
-import { validateRegistration } from "../../../shared/utils/account";
-import { toSessionUser } from "../../../shared/utils/account";
+import {
+  passwordConfirmError,
+  passwordError,
+  toSessionUser,
+  validateRegistration,
+} from "../../../shared/utils/account";
 import { allowRegister } from "../../utils/auth-rate-limit";
 import { guardJsonRequest } from "../../utils/request-guard";
 import { startSession } from "../../utils/session";
 import {
-  createUser,
-  findUserByPhone,
-  updateUser,
-} from "../../services/user-store";
-import { findTeycaClientIdByPhone } from "../../services/teyca";
+  createLinkChallenge,
+  LINK_TTL_MS,
+} from "../../services/auth-challenge-store";
+import {
+  generateLinkToken,
+  hashAuthSecret,
+  telegramLinkDeepLink,
+} from "../../services/telegram-2fa";
+import { createUser, findUserByPhone } from "../../services/user-store";
 
+/**
+ * Регистрация. Пароля больше нет (решение владельца 30.11.2026): новый
+ * аккаунт создаётся только после подтверждения deep-link в боте
+ * @prohook_app_bot — POST /api/internal/telegram/link. Здесь создаётся
+ * незавершённая заявка с профилем и токеном deep-link, вход — по коду
+ * из Telegram.
+ */
 export default defineEventHandler(async (event) => {
   const body = await guardJsonRequest(event, 16384);
   if (!allowRegister(getRequestIP(event) ?? "unknown")) {
@@ -36,34 +51,52 @@ export default defineEventHandler(async (event) => {
       },
     });
   }
-  let user;
-  try {
-    user = await createUser(data);
-  } catch (error) {
-    // Единственная ожидаемая причина — гонка с параллельной регистрацией.
-    if (error instanceof Error && error.message === "Phone already registered")
+
+  // Тестовая ветка e2e: AUTH_TEST_LEGACY_REGISTER=1 (выставляется только
+  // в Playwright-окружении, в проде её нет) + пароль в теле создаёт
+  // пользователя с паролем и сразу открывает сессию — так спеки
+  // легаси-входа и резерва остаются воспроизводимыми. Обычная регистрация
+  // (без поля password — как из UI) всегда идёт в deep-link путь.
+  const wantsLegacy =
+    process.env.AUTH_TEST_LEGACY_REGISTER === "1" &&
+    typeof (body as { password?: unknown }).password === "string";
+  if (wantsLegacy) {
+    const password =
+      typeof (body as { password?: unknown }).password === "string"
+        ? (body as { password: string }).password
+        : "";
+    const passwordConfirm =
+      typeof (body as { passwordConfirm?: unknown }).passwordConfirm ===
+      "string"
+        ? (body as { passwordConfirm: string }).passwordConfirm
+        : "";
+    const error =
+      passwordError(password) ??
+      passwordConfirmError(password, passwordConfirm);
+    if (error)
       throw createError({
-        statusCode: 409,
-        statusMessage: "Phone unavailable",
+        statusCode: 422,
+        statusMessage: "Invalid fields",
+        data: { errors: { password: error } },
       });
-    console.error(
-      "Registration failed:",
-      error instanceof Error ? error.message : "unknown error",
-    );
-    throw createError({
-      statusCode: 500,
-      statusMessage: "Registration failed",
-    });
+    const user = await createUser({ ...data, password });
+    await startSession(event, user.id);
+    return { status: "ok" as const, user: toSessionUser(user) };
   }
-  // Привязка к Тейка по телефону — best effort, регистрацию не ломает.
-  if (!user.teycaClientId) {
-    const found = await findTeycaClientIdByPhone(user.phone);
-    if (found.ok && found.value.userId)
-      user =
-        (await updateUser(user.id, {
-          teycaClientId: found.value.userId,
-        })) ?? user;
-  }
-  await startSession(event, user.id);
-  return { user: toSessionUser(user) };
+
+  const token = generateLinkToken();
+  const challenge = await createLinkChallenge(
+    "register",
+    hashAuthSecret(token),
+    {
+      profile: data,
+    },
+  );
+  return {
+    status: "pending" as const,
+    pendingId: challenge.id,
+    deepLink: telegramLinkDeepLink(token),
+    expiresAt: challenge.expiresAt,
+    ttlMs: LINK_TTL_MS,
+  };
 });

@@ -1373,6 +1373,18 @@ a:hover .ui-arrow,
   background: #0006;
   backdrop-filter: blur(5px);
 }
+/* Немодальное плавающее окно (напоминания): не в top-layer, не перекрывает
+   контент и не блокирует прокрутку — страница остаётся кликабельной. */
+.dialog--modeless {
+  position: fixed;
+  right: 16px;
+  bottom: 16px;
+  left: auto;
+  margin: 0;
+  width: min(400px, calc(100% - 32px));
+  box-shadow: var(--shadow-dialog);
+  z-index: 90;
+}
 .dialog[open] {
   animation: dialog-enter var(--duration-panel) ease-out;
 }

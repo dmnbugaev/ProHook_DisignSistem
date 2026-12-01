@@ -52,6 +52,13 @@ export async function requireStoredUser(
   return user;
 }
 
+/**
+ * Домен cookie сессии: на проде .прохук.рф (punycode через
+ * SESSION_COOKIE_DOMAIN), чтобы сессия, открытая на id.прохук.рф,
+ * действовала на основном домене. Пусто (dev/e2e) — host-only.
+ */
+const SESSION_COOKIE_DOMAIN = process.env.SESSION_COOKIE_DOMAIN || undefined;
+
 export function setSessionCookie(event: H3Event, token: string): void {
   setCookie(event, SESSION_COOKIE, token, {
     httpOnly: true,
@@ -62,12 +69,17 @@ export function setSessionCookie(event: H3Event, token: string): void {
       process.env.NODE_ENV === "production" &&
       process.env.SESSION_COOKIE_INSECURE !== "1",
     path: "/",
+    domain: SESSION_COOKIE_DOMAIN,
     maxAge: Math.floor(SESSION_TTL_MS / 1000),
   });
 }
 
 export function clearSessionCookie(event: H3Event): void {
-  deleteCookie(event, SESSION_COOKIE, { sameSite: "lax", path: "/" });
+  deleteCookie(event, SESSION_COOKIE, {
+    sameSite: "lax",
+    path: "/",
+    domain: SESSION_COOKIE_DOMAIN,
+  });
 }
 
 export async function startSession(event: H3Event, userId: string) {

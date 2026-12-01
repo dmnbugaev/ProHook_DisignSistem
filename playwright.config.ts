@@ -73,6 +73,7 @@ export default defineConfig({
       SESSION_COOKIE_INSECURE: "1",
       AUTH_RATE_LIMIT_REGISTER: "1000",
       AUTH_RATE_LIMIT_LOGIN: "1000",
+      AUTH_RATE_LIMIT_RESET: "1000",
       RESERVATION_RATE_LIMIT_MAX: "1000",
       // Уведомления о заявках в e2e не уходят (мандат владельца 20.10.2026).
       // npm run dev сам загружает реальный .env с токенами ботов, поэтому:
@@ -88,6 +89,19 @@ export default defineConfig({
       TELEGRAM_PROMO_BOT_TOKEN: "",
       TELEGRAM_PROMO_CHAT_IDS: "",
       TELEGRAM_PROMO_POLLING: "0",
+      // 2FA/привязка Telegram: токен бота затёрт (отправки кодов уходят в
+      // silence-заглушку), сервисный секрет — известное тестовое значение
+      // (спеки играют роль бота на /api/internal/telegram/link), коды входа
+      // фиксированные — работают только под TELEGRAM_SILENT=1. Cookie-
+      // домен не задаём (127.0.0.1 host-only). AUTH_TEST_LEGACY_REGISTER
+      // разрешает регистрацию с паролем — так спеки легаси-входа и резерва
+      // остаются воспроизводимыми (в проде переменной нет).
+      TELEGRAM_APP_BOT_TOKEN: "",
+      TELEGRAM_LINK_SECRET: "e2e-telegram-link-secret",
+      SESSION_COOKIE_DOMAIN: "",
+      NUXT_PUBLIC_COOKIE_DOMAIN: "",
+      AUTH_TEST_FIXED_CODE: "123456",
+      AUTH_TEST_LEGACY_REGISTER: "1",
       // Капча и Telegram-уведомления в e2e отключены (нет ключей);
       // их логика покрыта unit-тестами (tests/reservation.test.mjs).
     },

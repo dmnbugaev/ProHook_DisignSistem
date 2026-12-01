@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import type { LoyaltyResponse } from "~~/shared/types/account";
+import type { LoyaltyResponse, SessionUser } from "~~/shared/types/account";
 import {
   formatDateOfBirth,
   formatPhone,
@@ -124,6 +124,161 @@ async function logout() {
     await navigateTo("/login");
   } finally {
     loggingOut.value = false;
+  }
+}
+
+// ---- Безопасность: Telegram-привязка, 2FA, отвязка --------------------
+
+const route = useRoute();
+const telegram = computed(() => user.value?.telegram2fa);
+const hasPassword = computed(() => user.value?.hasPassword ?? false);
+
+const linkState = ref<"idle" | "pending" | "linked" | "expired">("idle");
+const linkDeepLink = ref("");
+const linkPendingId = ref("");
+const linkFailure = ref("");
+let linkTimer: ReturnType<typeof setTimeout> | undefined;
+function stopLinkPolling() {
+  if (linkTimer) clearTimeout(linkTimer);
+  linkTimer = undefined;
+}
+onBeforeUnmount(stopLinkPolling);
+
+/** Запрос привязки: deep-link в бота + поллинг подтверждения. */
+async function startLink() {
+  if (!user.value || user.value.telegram2fa.linked) return;
+  linkFailure.value = "";
+  try {
+    const response = await $fetch<{
+      pendingId: string;
+      deepLink: string;
+    }>("/api/account/telegram/link-start", {
+      // Пустое тело обязательно: guardJsonRequest требует JSON content-type,
+      // который $fetch ставит только при наличии body.
+      method: "POST",
+      body: {},
+      retry: 0,
+    });
+    linkPendingId.value = response.pendingId;
+    linkDeepLink.value = response.deepLink;
+    linkState.value = "pending";
+    void pollLink(response.pendingId);
+  } catch (error) {
+    const response = error as {
+      statusCode?: number;
+      data?: { data?: { message?: string } };
+    };
+    linkFailure.value =
+      response.data?.data?.message ??
+      "Не удалось начать привязку. Попробуйте позже.";
+  }
+}
+
+async function pollLink(pendingId: string) {
+  try {
+    const response = await $fetch<{
+      status: "pending" | "linked" | "expired";
+      user?: SessionUser;
+    }>("/api/account/telegram/link-status", {
+      query: { id: pendingId },
+      retry: 0,
+    });
+    if (response.status === "linked" && response.user) {
+      linkState.value = "linked";
+      linkPendingId.value = "";
+      setSessionUser(response.user);
+      return;
+    }
+    if (response.status === "expired") {
+      linkState.value = "expired";
+      return;
+    }
+  } catch {
+    // Сетевая ошибка — продолжаем поллинг.
+  }
+  linkTimer = setTimeout(() => void pollLink(pendingId), 2500);
+}
+
+async function cancelLink() {
+  stopLinkPolling();
+  if (linkPendingId.value)
+    void $fetch("/api/account/telegram/link-cancel", {
+      method: "POST",
+      body: { pendingId: linkPendingId.value },
+      retry: 0,
+    }).catch(() => {});
+  linkState.value = "idle";
+  linkPendingId.value = "";
+  linkDeepLink.value = "";
+}
+
+// Приход по якорю из напоминания (TwoFactorPrompt → /account#security)
+// сразу открывает привязку.
+watch(
+  [user, () => route.hash] as const,
+  ([value, hash]) => {
+    if (value && hash === "#security" && !value.telegram2fa.linked)
+      void startLink();
+  },
+  { immediate: true },
+);
+
+const togglePending = ref(false);
+const toggleFailure = ref("");
+async function setTfaEnabled(enabled: boolean) {
+  if (togglePending.value) return;
+  togglePending.value = true;
+  toggleFailure.value = "";
+  try {
+    const response = await $fetch<{ user: SessionUser }>(
+      "/api/account/telegram/2fa",
+      { method: "POST", body: { enabled }, retry: 0 },
+    );
+    setSessionUser(response.user);
+  } catch (error) {
+    const response = error as {
+      statusCode?: number;
+      data?: { data?: { message?: string } };
+    };
+    toggleFailure.value =
+      response.data?.data?.message ?? "Не удалось изменить настройку.";
+  } finally {
+    togglePending.value = false;
+  }
+}
+
+const unlinkOpen = ref(false);
+const unlinkPassword = ref("");
+const unlinkPending = ref(false);
+const unlinkError = ref("");
+async function submitUnlink() {
+  if (unlinkPending.value) return;
+  unlinkPending.value = true;
+  unlinkError.value = "";
+  try {
+    const response = await $fetch<{ user: SessionUser }>(
+      "/api/account/telegram/unlink",
+      {
+        method: "POST",
+        body: { password: unlinkPassword.value },
+        retry: 0,
+      },
+    );
+    setSessionUser(response.user);
+    linkState.value = "idle";
+    unlinkOpen.value = false;
+    unlinkPassword.value = "";
+  } catch (error) {
+    const response = error as {
+      statusCode?: number;
+      data?: { data?: { errors?: Record<string, string>; message?: string } };
+    };
+    unlinkError.value =
+      response.data?.data?.errors?.password ??
+      response.data?.data?.message ??
+      "Не удалось отвязать Telegram.";
+  } finally {
+    unlinkPending.value = false;
   }
 }
 </script>
@@ -307,6 +462,120 @@ async function logout() {
         </dl>
       </section>
 
+      <section
+        id="security"
+        class="account-block"
+        aria-labelledby="security-title"
+      >
+        <h2 id="security-title">Безопасность</h2>
+        <template v-if="!telegram?.linked">
+          <p class="caption security-note">
+            Привяжите Telegram — коды входа и восстановления пароля будут
+            приходить в чат бота <strong>@prohook_app_bot</strong>. Пока чат не
+            привязан, аккаунт защищён только паролем.
+          </p>
+          <template v-if="linkState === 'pending'">
+            <ol class="security-steps">
+              <li>
+                Нажмите «Открыть Telegram» — откроется чат с ботом
+                @prohook_app_bot.
+              </li>
+              <li>Отправьте готовое сообщение кнопкой Start.</li>
+              <li>Вернитесь сюда — привязка подтвердится автоматически.</li>
+            </ol>
+            <div class="security-actions">
+              <a
+                class="button"
+                :href="linkDeepLink"
+                target="_blank"
+                rel="noopener"
+                >Открыть Telegram</a
+              >
+              <UiButton variant="secondary" @click="cancelLink"
+                >Отменить</UiButton
+              >
+            </div>
+            <p class="caption security-waiting" role="status">
+              Ждём подтверждения из Telegram…
+            </p>
+          </template>
+          <template v-else-if="linkState === 'expired'">
+            <p class="caption">
+              Время на подтверждение истекло.
+              <button type="button" class="text-link" @click="startLink">
+                Запросить новую ссылку
+              </button>
+            </p>
+          </template>
+          <template v-else>
+            <div class="security-actions">
+              <UiButton :loading="false" @click="startLink"
+                >Привязать Telegram</UiButton
+              >
+            </div>
+          </template>
+          <p v-if="linkFailure" role="alert" class="security-error">
+            {{ linkFailure }}
+          </p>
+        </template>
+        <template v-else>
+          <dl class="security-profile">
+            <div>
+              <dt>Telegram</dt>
+              <dd>
+                @{{ telegram.username ?? "привязан" }}
+                <span class="caption">— коды входа приходят в этот чат</span>
+              </dd>
+            </div>
+          </dl>
+          <div v-if="hasPassword" class="security-toggle">
+            <UiCheckbox
+              :model-value="telegram.enabled"
+              name="telegram2fa"
+              label="Требовать код из Telegram при входе"
+              :aria-invalid="!!toggleFailure"
+              @update:model-value="setTfaEnabled"
+            />
+            <p v-if="toggleFailure" role="alert" class="security-error">
+              {{ toggleFailure }}
+            </p>
+          </div>
+          <p v-else class="caption security-note">
+            Вход этого аккаунта всегда по коду из Telegram — пароль не
+            установлен.
+          </p>
+          <div v-if="unlinkOpen" class="security-unlink">
+            <UiField
+              v-model="unlinkPassword"
+              label="Пароль для отвязки"
+              name="unlink-password"
+              type="password"
+              autocomplete="current-password"
+              placeholder="••••••••"
+              required
+              maxlength="128"
+              :error="unlinkError"
+            />
+            <div class="security-actions">
+              <UiButton :loading="unlinkPending" @click="submitUnlink"
+                >Отвязать</UiButton
+              >
+              <UiButton
+                variant="secondary"
+                :disabled="unlinkPending"
+                @click="unlinkOpen = false"
+                >Не отвязывать</UiButton
+              >
+            </div>
+          </div>
+          <div v-else-if="hasPassword" class="security-actions">
+            <UiButton variant="secondary" @click="unlinkOpen = true"
+              >Отвязать Telegram</UiButton
+            >
+          </div>
+        </template>
+      </section>
+
       <div class="account-actions">
         <UiButton
           variant="secondary"
@@ -405,6 +674,22 @@ async function logout() {
   margin: 0;
   font-size: 17px;
 }
+/* Свой класс у блока Telegram в «Безопасности»: чтобы автотесты адресовали
+   «Личные данные» через .account-profile однозначно. */
+.security-profile {
+  display: grid;
+  gap: 20px 32px;
+  margin: 0;
+}
+.security-profile dt {
+  font-size: var(--font-caption);
+  color: var(--text-secondary);
+  margin-bottom: 4px;
+}
+.security-profile dd {
+  margin: 0;
+  font-size: 17px;
+}
 .account-inbox__note {
   margin-bottom: 20px;
 }
@@ -446,5 +731,39 @@ async function logout() {
 }
 .account-actions {
   margin-top: 32px;
+}
+.security-note {
+  max-width: 60ch;
+  margin: 0;
+}
+.security-steps {
+  margin: 12px 0 0;
+  padding-left: 20px;
+  display: grid;
+  gap: 6px;
+}
+.security-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px;
+  margin-top: 16px;
+}
+.security-waiting {
+  margin-top: 12px;
+}
+.security-error {
+  margin-top: 12px;
+  color: var(--ink);
+  font-weight: var(--weight-medium);
+}
+.security-toggle {
+  margin-top: 16px;
+}
+.security-unlink {
+  margin-top: 20px;
+  max-width: 420px;
+  display: grid;
+  gap: 4px;
 }
 </style>

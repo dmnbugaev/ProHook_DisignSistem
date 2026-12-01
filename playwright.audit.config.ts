@@ -47,9 +47,17 @@ export default defineConfig({
       TELEGRAM_PROMO_BOT_TOKEN: "",
       TELEGRAM_PROMO_CHAT_IDS: "",
       TELEGRAM_PROMO_POLLING: "0",
+      // 2FA/привязка Telegram: как в основном e2e-конфиге.
+      TELEGRAM_APP_BOT_TOKEN: "",
+      TELEGRAM_LINK_SECRET: "e2e-telegram-link-secret",
+      SESSION_COOKIE_DOMAIN: "",
+      NUXT_PUBLIC_COOKIE_DOMAIN: "",
+      AUTH_TEST_FIXED_CODE: "123456",
+      AUTH_TEST_LEGACY_REGISTER: "1",
       SESSION_COOKIE_INSECURE: "1",
       AUTH_RATE_LIMIT_REGISTER: "1000",
       AUTH_RATE_LIMIT_LOGIN: "1000",
+      AUTH_RATE_LIMIT_RESET: "1000",
       RESERVATION_RATE_LIMIT_MAX: "1000",
     },
     // Собственный сервер всегда: чужой dev с реальными ключами обошёл бы

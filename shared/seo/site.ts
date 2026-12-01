@@ -15,6 +15,13 @@ export const SITE_URL = "https://прохук.рф";
 export const SITE_HOST_PUNYCODE = "xn--j1ahceql.xn--p1ai";
 
 /**
+ * Субдомен идентификации id.прохук.рф (решение владельца 30.11.2026):
+ * вход, регистрация и восстановление пароля живут там, сессия — общая
+ * cookie на .прохук.рф (SESSION_COOKIE_DOMAIN / NUXT_PUBLIC_COOKIE_DOMAIN).
+ */
+export const AUTH_HOST_PUNYCODE = `id.${SITE_HOST_PUNYCODE}`;
+
+/**
  * Индексируемые страницы сайта — только информационные и юридические
  * разделы. Каталог, категории, карточки товаров, поиск и служебные
  * страницы в sitemap не входят: содержимое каталога скрывается до

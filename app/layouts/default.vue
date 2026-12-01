@@ -21,12 +21,17 @@ const PUBLIC_ROUTES = [
   "/contacts",
   "/login",
   "/register",
+  "/reset-password",
   "/account",
 ];
 const CATALOG_ROUTES = /^\/(catalog|product|search)(?:\/|$)/;
+// Cookie-домен из runtime config (прод: .прохук.рф punycode) — подтверждение
+// 18+ общее для основного домена и субдомена id.прохук.рф (вход).
+const cookieDomain = useRuntimeConfig().public.cookieDomain || undefined;
 const ageCookie = useCookie<boolean | null>("prohook-age-confirmed", {
   maxAge: 60 * 60 * 24 * 365,
   sameSite: "lax",
+  domain: cookieDomain,
 });
 const ageConfirmed = useAgeConfirmed();
 watch(ageConfirmed, (value) => {
@@ -63,8 +68,10 @@ const gated = computed(
 // закрытия браузера); latch читается один раз при загрузке, чтобы метка не
 // подавляла собственный первый показ. Контент закрытых маршрутов по-прежнему
 // скрыт правилом `gated` выше — окно лишь спрашивает возраст на входе.
-const AGE_MODAL_EXEMPT = ["/login", "/register", "/account"];
-const gateShownCookie = useCookie<boolean | null>("prohook-age-gate-shown");
+const AGE_MODAL_EXEMPT = ["/login", "/register", "/reset-password", "/account"];
+const gateShownCookie = useCookie<boolean | null>("prohook-age-gate-shown", {
+  domain: cookieDomain,
+});
 // Начальное значение — прямо из cookie (SSR тоже читает): повторная
 // загрузка в той же сессии не мигает модалкой. Отдельный latch нужен,
 // чтобы метка, которую ставит сам показ, не скрывала текущий показ.
@@ -95,9 +102,11 @@ watch(
       meta.value &&
       !showcase.value &&
       route.path !== "/partners" &&
-      // Служебные страницы (кабинет, вход, регистрация) окном выбора
-      // магазина не прерываем — оно ждёт перехода в каталог.
-      !["/account", "/login", "/register"].includes(route.path) &&
+      // Служебные страницы (кабинет, вход, регистрация, восстановление)
+      // окном выбора магазина не прерываем — оно ждёт перехода в каталог.
+      !["/account", "/login", "/register", "/reset-password"].includes(
+        route.path,
+      ) &&
       !store.value &&
       // Закрытое без выбора окно не открываем заново до конца сессии.
       !pickerDismissed.value
@@ -153,6 +162,9 @@ onBeforeUnmount(() => noticeTimer && clearTimeout(noticeTimer));
     </div>
     <AgeGate v-if="showAgeGate" v-model="ageConfirmed" />
     <StorePicker v-if="(ageConfirmed || catalogRoute) && !showcase" />
+    <!-- Напоминание о двухфакторной аутентификации: при каждом заходе,
+         пока Telegram не привязан (решение владельца 30.11.2026). -->
+    <TwoFactorPrompt v-if="!showcase" />
     <!-- Баннер согласия на cookie: до подтверждения 18+ и пока открыто
          окно возраста не показываем — два поверхностных слоя не наслаиваются. -->
     <CookieConsent v-if="(contentVisible && !showAgeGate) || showcase" />
