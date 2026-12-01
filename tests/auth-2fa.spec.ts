@@ -76,11 +76,12 @@ async function dismissPrompt(page: Page) {
 async function confirmTelegramLink(page: Page, deepLink: string) {
   const startPayload = /start=link-([^?]+)/.exec(deepLink)?.[1];
   expect(startPayload).toBeTruthy();
+  const chatId = uniqueChatId();
   const confirmation = await page.request.post("/api/internal/telegram/link", {
     headers: { "x-service-token": "e2e-telegram-link-secret" },
     data: {
       code: startPayload,
-      chatId: uniqueChatId(),
+      chatId,
       username: "e2e_user",
       firstName: "Тимур",
     },
@@ -88,6 +89,79 @@ async function confirmTelegramLink(page: Page, deepLink: string) {
   expect(confirmation.status()).toBe(200);
   const payload = await confirmation.json();
   expect(payload.ok, payload.message).toBe(true);
+  return { chatId };
+}
+
+/**
+ * Роль бота: контакт от указанного чата для nonce из deep-link
+ * (login-…/recover-…). Сайт отправляет код в чат и резолвит nonce.
+ */
+async function confirmTelegramContact(
+  page: Page,
+  deepLink: string,
+  phone: string,
+  chatId: string,
+) {
+  const start = /start=(login|recover)-([^?&]+)/.exec(deepLink);
+  expect(start).toBeTruthy();
+  const response = await page.request.post("/api/internal/telegram/contact", {
+    headers: { "x-service-token": "e2e-telegram-link-secret" },
+    data: {
+      purpose: start?.[1],
+      nonce: start?.[2],
+      chatId,
+      phone,
+      username: "e2e_user",
+      firstName: "Тимур",
+    },
+  });
+  expect(response.status()).toBe(200);
+  return (await response.json()) as { ok: boolean; message: string };
+}
+
+/** Привязка вошедшего аккаунта к КОНКРЕТНОМУ chatId (кабинетный API). */
+async function linkTelegramApiWithChatId(page: Page, chatId: string) {
+  const start = await page.request.post("/api/account/telegram/link-start", {
+    data: {},
+  });
+  expect(start.status()).toBe(200);
+  const { deepLink } = await start.json();
+  const startPayload = /start=link-([^?]+)/.exec(deepLink)?.[1];
+  expect(startPayload).toBeTruthy();
+  const confirmation = await page.request.post("/api/internal/telegram/link", {
+    headers: { "x-service-token": "e2e-telegram-link-secret" },
+    data: {
+      code: startPayload,
+      chatId,
+      username: "e2e_user",
+      firstName: "Тимур",
+    },
+  });
+  expect(confirmation.status()).toBe(200);
+  const payload = await confirmation.json();
+  expect(payload.ok, payload.message).toBe(true);
+}
+
+/** Регистрация UI с привязкой известного chatId: телефон + chatId наружу. */
+async function registerWithTelegram(page: Page) {
+  const phone = uniquePhone();
+  await openAuthPage(page, "/register");
+  await page.getByLabel("Фамилия").fill("Иванов");
+  await page.getByLabel("Имя", { exact: true }).fill("Иван");
+  await page.getByLabel("Отчество").fill("Иванович");
+  await page.getByLabel("Дата рождения", { exact: true }).fill("01012000");
+  await page.getByLabel("Телефон", { exact: true }).fill(phone);
+  await page.getByLabel(/Согласен\(на\) на обработку/).check();
+  await page.getByRole("button", { name: "Продолжить" }).click();
+  await expect(
+    page.getByRole("link", { name: "Открыть Telegram" }),
+  ).toBeVisible({ timeout: 15000 });
+  const deepLink = await page
+    .getByRole("link", { name: "Открыть Telegram" })
+    .getAttribute("href");
+  expect(deepLink).toBeTruthy();
+  const linked = await confirmTelegramLink(page, deepLink as string);
+  return { phone, chatId: linked.chatId };
 }
 
 /** Привязка Telegram к вошедшему аккаунту через кабинетный API. */
@@ -233,6 +307,7 @@ test("восстановление пароля: код в привязанны�
 
   // Поток «забыл пароль».
   await openAuthPage(page, "/reset-password");
+  await page.getByRole("button", { name: "Ввести номер вручную" }).click();
   await page.getByLabel("Телефон", { exact: true }).fill(phone);
   await page.getByRole("button", { name: "Отправить код" }).click();
   await expect(page.getByLabel("Код из Telegram")).toBeVisible({
@@ -279,6 +354,7 @@ test("восстановление недоступно без привязки 
   // Легаси-аккаунт без Telegram: явное «обратитесь в магазин».
   const { phone } = await registerLegacyApi(page);
   await openAuthPage(page, "/reset-password");
+  await page.getByRole("button", { name: "Ввести номер вручную" }).click();
   await page.getByLabel("Телефон", { exact: true }).fill(phone);
   await page.getByRole("button", { name: "Отправить код" }).click();
   await expect(page.getByText(/не привязан Telegram/)).toBeVisible({
@@ -305,11 +381,112 @@ test("восстановление недоступно без привязки 
   await page.getByRole("button", { name: "Выйти" }).click();
   await expect(page).toHaveURL(/\/login$/);
   await openAuthPage(page, "/reset-password");
+  await page.getByRole("button", { name: "Ввести номер вручную" }).click();
   await page.getByLabel("Телефон", { exact: true }).fill(freshPhone);
   await page.getByRole("button", { name: "Отправить код" }).click();
   await expect(page.getByText(/пароль не установлен/)).toBeVisible({
     timeout: 15000,
   });
+});
+
+test("вход через Telegram: шаринг номера вместо ввода телефона", async ({
+  page,
+}) => {
+  const { phone: chatPhone, chatId } = await registerWithTelegram(page);
+  await expect(page).toHaveURL(/\/account$/, { timeout: 20000 });
+  await page.getByRole("button", { name: "Выйти" }).click();
+  await expect(page).toHaveURL(/\/login$/);
+
+  await openAuthPage(page, "/login");
+  await page.getByRole("button", { name: "Войти через Telegram" }).click();
+  await expect(
+    page.getByRole("link", { name: "Открыть Telegram" }),
+  ).toBeVisible({ timeout: 15000 });
+  const shareLink = await page
+    .getByRole("link", { name: "Открыть Telegram" })
+    .getAttribute("href");
+  expect(shareLink).toContain("start=login-");
+  // Чужой чат — отказ: связка номер+чат не совпадает.
+  const wrong = await confirmTelegramContact(
+    page,
+    shareLink as string,
+    "79990000001",
+    uniqueChatId(),
+  );
+  expect(wrong.ok).toBe(false);
+  await expect(page.getByText(/Этот чат не привязан/).first()).toBeVisible({
+    timeout: 15000,
+  });
+
+  // После отказа nonce закрыт — честный повтор: «Назад» и новая кнопка.
+  await page.getByRole("button", { name: "Назад" }).click();
+  await page.getByRole("button", { name: "Войти через Telegram" }).click();
+  await expect(
+    page.getByRole("link", { name: "Открыть Telegram" }),
+  ).toBeVisible({ timeout: 15000 });
+  const shareLink2 = await page
+    .getByRole("link", { name: "Открыть Telegram" })
+    .getAttribute("href");
+  expect(shareLink2).toContain("start=login-");
+  const ok = await confirmTelegramContact(
+    page,
+    shareLink2 as string,
+    chatPhone,
+    chatId,
+  );
+  expect(ok.ok, ok.message).toBe(true);
+  await expect(page.getByLabel("Код из Telegram", { exact: true })).toBeVisible(
+    {
+      timeout: 15000,
+    },
+  );
+  await page.getByLabel("Код из Telegram", { exact: true }).fill("123456");
+  await page.getByRole("button", { name: "Подтвердить код" }).click();
+  await expect(page).toHaveURL(/\/account$/, { timeout: 15000 });
+  await expect(page.locator(".account-greeting")).toContainText("Иван");
+});
+
+test("восстановление через шаринг номера: без ввода телефона", async ({
+  page,
+}) => {
+  // Легаси-аккаунт с паролем + известный chatId привязанного чата.
+  const { phone } = await registerLegacyApi(page);
+  const chatId = uniqueChatId();
+  await loginWithPassword(page, phone, "secret123");
+  await expect(page).toHaveURL(/\/account$/, { timeout: 15000 });
+  await dismissPrompt(page);
+  await linkTelegramApiWithChatId(page, chatId);
+  await page.getByRole("button", { name: "Выйти" }).click();
+  await expect(page).toHaveURL(/\/login$/);
+
+  await openAuthPage(page, "/reset-password");
+  await page
+    .getByRole("button", { name: "Поделиться номером в Telegram" })
+    .click();
+  await expect(
+    page.getByRole("link", { name: "Открыть Telegram" }),
+  ).toBeVisible({ timeout: 15000 });
+  const shareLink = await page
+    .getByRole("link", { name: "Открыть Telegram" })
+    .getAttribute("href");
+  expect(shareLink).toContain("start=recover-");
+  const ok = await confirmTelegramContact(
+    page,
+    shareLink as string,
+    phone,
+    chatId,
+  );
+  expect(ok.ok, ok.message).toBe(true);
+  await expect(page.getByLabel("Код из Telegram", { exact: true })).toBeVisible(
+    {
+      timeout: 15000,
+    },
+  );
+  await page.getByLabel("Код из Telegram", { exact: true }).fill("123456");
+  await page.getByLabel("Новый пароль", { exact: true }).fill("newpass456");
+  await page.getByLabel("Подтверждение пароля").fill("newpass456");
+  await page.getByRole("button", { name: "Сменить пароль" }).click();
+  await expect(page).toHaveURL(/\/account$/, { timeout: 15000 });
 });
 
 test("identify подсказывает форме, какой второй шаг показывать", async ({

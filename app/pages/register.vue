@@ -283,20 +283,10 @@ function backToProfile() {
 
       <div v-else class="auth-form" aria-live="polite">
         <h2 class="link-title">Привяжите Telegram</h2>
-        <ol class="link-steps">
-          <li>
-            Нажмите кнопку — откроется чат с ботом
-            <strong>@prohook_app_bot</strong> в Telegram.
-          </li>
-          <li>Отправьте готовое сообщение кнопкой <strong>Start</strong>.</li>
-          <li>
-            Вернитесь сюда — аккаунт создастся автоматически, и вы сразу войдёте
-            в кабинет.
-          </li>
-        </ol>
-        <p class="field__help">
-          Код привязки действует 15 минут. Коды входа дальше будут приходить в
-          этот чат.
+        <p class="auth-step-note">
+          Откроется чат бота — отправьте сообщение кнопкой
+          <strong>Start</strong>. Аккаунт создастся автоматически, и вы сразу
+          войдёте в кабинет. Коды входа дальше будут приходить в этот чат.
         </p>
         <div class="auth-actions">
           <a

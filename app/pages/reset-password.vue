@@ -4,14 +4,15 @@ import { passwordConfirmError, passwordError } from "~~/shared/utils/account";
 
 usePageSeo(
   "Восстановление пароля",
-  "Сброс пароля по коду из Telegram. Код приходит только в привязанный чат @prohook_app_bot.",
+  "Код сброса приходит в чат бота @prohook_app_bot.",
 );
 
-// Восстановление пароля по коду из привязанного Telegram (решение
-// владельца 30.11.2026): привязывать Telegram отсюда нельзя — чат не
-// доказывает владение номером. После сброса 2FA включается автоматически.
-type Step = "phone" | "confirm";
-const step = ref<Step>("phone");
+// Восстановление по коду из привязанного Telegram (решение владельца
+// 30.11.2026): привязка из восстановления невозможна — чат не доказывает
+// владение номером. Основной путь — шаринг номера кнопкой бота; ручной
+// ввод телефона оставлен как запасной.
+type Step = "share" | "share-wait" | "phone" | "confirm";
+const step = ref<Step>("share");
 const phone = ref("");
 const code = ref("");
 const password = ref("");
@@ -29,8 +30,39 @@ const target = computed(() => {
     ? redirect
     : "/account";
 });
+const {
+  state: contactState,
+  deepLink: contactLink,
+  challengeId: contactChallenge,
+  failure: contactFailure,
+  start: contactStart,
+  reset: contactReset,
+} = useContactShare();
 
-// Шаг 1: телефон → код уходит в привязанный чат.
+async function openShare() {
+  failure.value = "";
+  const started = await contactStart("recover");
+  if (started) step.value = "share-wait";
+}
+
+watch(contactState, (value) => {
+  if (value === "ready") {
+    challengeId.value = contactChallenge.value;
+    contactReset();
+    step.value = "confirm";
+  } else if (value === "expired") {
+    failure.value = contactFailure.value;
+    contactReset();
+    step.value = "share";
+  } else if (value === "failed") {
+    // Отказ бота показываем на месте — nonce закрыт, deep-link мёртв.
+    failure.value = contactFailure.value;
+    contactReset();
+    step.value = "share";
+  }
+});
+
+// Ручной путь: телефон → код уходит в привязанный чат.
 async function submitPhone() {
   if (pending.value) return;
   failure.value = "";
@@ -58,8 +90,7 @@ async function submitPhone() {
     challengeId.value = response.challengeId;
     step.value = "confirm";
     if (response.delivered === false)
-      failure.value =
-        "Не удалось отправить код. Убедитесь, что у вас открыт чат с ботом @prohook_app_bot, и попробуйте ещё раз.";
+      failure.value = "Не удалось отправить код. Попробуйте ещё раз.";
   } catch (error) {
     const response = error as {
       statusCode?: number;
@@ -70,14 +101,13 @@ async function submitPhone() {
     failure.value =
       response.statusCode === 429
         ? "Слишком много попыток. Попробуйте через 15 минут."
-        : (response.data?.data?.message ??
-          "Не удалось отправить код. Попробуйте позже.");
+        : (response.data?.data?.message ?? "Не удалось отправить код.");
   } finally {
     pending.value = false;
   }
 }
 
-// Шаг 2: код + новый пароль.
+// Код + новый пароль.
 async function submitConfirm() {
   if (pending.value) return;
   failure.value = "";
@@ -133,8 +163,9 @@ async function submitConfirm() {
   }
 }
 
-function backToPhone() {
-  step.value = "phone";
+function backToShare() {
+  contactReset();
+  step.value = "share";
   code.value = "";
   password.value = "";
   passwordConfirm.value = "";
@@ -154,11 +185,64 @@ function backToPhone() {
     />
     <section class="auth-card" aria-labelledby="reset-title">
       <h1 id="reset-title">Восстановление пароля</h1>
-      <p class="auth-intro">
-        Код сброса приходит в Telegram — в чат бота
-        <strong>@prohook_app_bot</strong>, привязанный к вашему аккаунту.
-      </p>
+
+      <!-- Шаг 1а: шаринг номера в боте (основной путь) -->
+      <div v-if="step === 'share'" class="auth-form" aria-live="polite">
+        <p class="auth-step-note">
+          Код сброса придёт в чат, привязанный к вашему аккаунту.
+        </p>
+        <div class="auth-actions auth-actions--stack">
+          <button
+            type="button"
+            class="button button--large"
+            :disabled="contactState === 'waiting'"
+            @click="openShare"
+          >
+            Поделиться номером в Telegram
+          </button>
+        </div>
+        <p class="caption auth-waiting" role="status">
+          {{
+            contactState === "waiting"
+              ? "Откройте бота и нажмите «Поделиться номером»…"
+              : ""
+          }}
+        </p>
+        <p v-if="failure" role="alert" class="auth-failure">
+          {{ failure }}
+        </p>
+        <button type="button" class="text-link" @click="step = 'phone'">
+          Ввести номер вручную
+        </button>
+      </div>
+
+      <!-- Шаг 1б: ожидание подтверждения шаринга -->
+      <div
+        v-else-if="step === 'share-wait'"
+        class="auth-form"
+        aria-live="polite"
+      >
+        <p class="auth-step-note">
+          Нажмите «Поделиться номером» в открывшемся чате — код сброса придёт
+          туда же.
+        </p>
+        <div class="auth-actions auth-actions--stack">
+          <a
+            class="button button--large"
+            :href="contactLink"
+            target="_blank"
+            rel="noopener"
+            >Открыть Telegram</a
+          >
+          <UiButton variant="secondary" @click="backToShare">Назад</UiButton>
+        </div>
+        <p class="caption auth-waiting" role="status">
+          {{ contactState === "waiting" ? "Ждём подтверждения…" : "" }}
+        </p>
+      </div>
+
       <form
+        v-else
         ref="formElement"
         class="auth-form"
         novalidate
@@ -181,19 +265,8 @@ function backToPhone() {
               maxlength="32"
               :error="errors.phone"
             />
-            <p class="field__help">
-              Telegram не привязан? Восстановить доступ можно только в магазине
-              ПроХук.
-            </p>
           </template>
           <template v-else>
-            <p class="auth-step-note">
-              Телефон: <strong>{{ phone }}</strong
-              >.
-              <button type="button" class="text-link" @click="backToPhone">
-                Изменить
-              </button>
-            </p>
             <UiField
               v-model="code"
               label="Код из Telegram"
@@ -228,16 +301,12 @@ function backToPhone() {
               maxlength="128"
               :error="errors.passwordConfirm"
             />
-            <p class="field__help">
-              После смены пароля все прежние входы будут разлогинены, а код
-              подтверждения при входе включится автоматически.
-            </p>
           </template>
         </fieldset>
         <p v-if="failure" role="alert" class="auth-failure">
           {{ failure }}
         </p>
-        <div class="auth-actions">
+        <div class="auth-actions auth-actions--stack">
           <UiButton type="submit" size="large" :loading="pending">{{
             pending
               ? "Проверяем…"
@@ -245,9 +314,18 @@ function backToPhone() {
                 ? "Отправить код"
                 : "Сменить пароль"
           }}</UiButton>
-          <NuxtLink to="/login" class="auth-switch"
-            >Вернуться ко входу</NuxtLink
+          <button
+            type="button"
+            class="text-link"
+            @click="
+              step === 'phone'
+                ? ((step = 'share'), (failure = ''))
+                : backToShare()
+            "
           >
+            {{ step === "phone" ? "Поделиться номером в Telegram" : "Назад" }}
+          </button>
+          <NuxtLink to="/login" class="text-link">Вернуться ко входу</NuxtLink>
         </div>
       </form>
     </section>
@@ -269,10 +347,8 @@ function backToPhone() {
 .auth-card h1 {
   font-size: clamp(36px, 4vw, 48px);
 }
-.auth-intro {
-  margin: 16px 0 28px;
-  color: var(--text-secondary);
-  max-width: 40ch;
+.auth-form {
+  margin-top: 24px;
 }
 .auth-fields {
   display: grid;
@@ -283,34 +359,41 @@ function backToPhone() {
   min-width: 0;
 }
 .auth-step-note {
-  margin: 0;
+  margin: 0 0 20px;
   color: var(--text-secondary);
 }
 .auth-failure {
-  margin-top: 20px;
+  margin-top: 16px;
   color: var(--ink);
   font-weight: var(--weight-medium);
 }
 .auth-actions {
-  margin-top: 28px;
+  margin-top: 24px;
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   gap: 16px 24px;
 }
-.auth-switch {
-  font-size: var(--font-caption);
-  text-decoration: underline;
+.auth-actions--stack {
+  display: grid;
+  justify-items: start;
+}
+.auth-actions--stack .button {
+  width: 100%;
+}
+.auth-actions--stack .text-link,
+.auth-actions--stack a.text-link {
+  min-height: 44px;
+  display: inline-flex;
+  align-items: center;
+}
+.auth-waiting {
+  min-height: 1.2em;
+  margin: 12px 0 0;
 }
 @media (max-width: 479px) {
-  .auth-actions > .button {
+  .auth-actions--stack > .button {
     width: 100%;
-  }
-  /* HIG 44×44: самостоятельная CTA-ссылка под кнопкой формы */
-  .auth-switch {
-    display: inline-flex;
-    align-items: center;
-    min-height: 44px;
   }
 }
 </style>

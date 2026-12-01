@@ -2,13 +2,18 @@
 import type { SessionUser } from "~~/shared/types/account";
 import { validateLogin } from "~~/shared/utils/account";
 
-usePageSeo(
-  "Вход в личный кабинет",
-  "Войдите по номеру телефона — с паролем или кодом из Telegram.",
-);
+usePageSeo("Вход", "Личный кабинет ПроХук: бонусы и личные данные.");
 
-type Step = "phone" | "password" | "code";
+type Step = "phone" | "password" | "code" | "contact";
 const step = ref<Step>("phone");
+const {
+  state: contactState,
+  deepLink: contactLink,
+  challengeId: contactChallenge,
+  failure: contactFailure,
+  start: contactStart,
+  reset: contactReset,
+} = useContactShare();
 const phone = ref("");
 const password = ref("");
 const code = ref("");
@@ -25,6 +30,7 @@ const target = computed(() => {
     ? redirect
     : "/account";
 });
+
 async function finishLogin(user: SessionUser) {
   setSessionUser(user);
   // Только технический факт успешного входа: без телефона, имени и
@@ -41,7 +47,6 @@ interface LoginResponse {
   fatal?: boolean;
 }
 
-/** Одинаковая обработка 422/429/401 для всех шагов входа. */
 function describeError(statusCode: number | undefined, message?: string) {
   if (statusCode === 429)
     return "Слишком много попыток. Попробуйте через 15 минут.";
@@ -60,7 +65,7 @@ function focusInvalid() {
   });
 }
 
-// Шаг 1: телефон → какой второй шаг показывает сервер.
+// Шаг 1: телефон → пароль или код.
 async function submitPhone() {
   if (pending.value) return;
   failure.value = "";
@@ -98,9 +103,8 @@ async function submitPhone() {
   }
 }
 
-// Шаг 2а: кодовый вход (passwordless-аккаунты) и шаг 2б: пароль → 2FA.
-// Без guard по pending: submitPhone вызывает это с уже поднятым pending,
-// поле кнопки на время запроса отключено через fieldset.
+// Шаг 2а: кодовый вход (passwordless) и шаг 2б: пароль → 2FA.
+// Без guard по pending: submitPhone вызывает это с уже поднятым pending.
 async function requestCode() {
   failure.value = "";
   pending.value = true;
@@ -114,7 +118,7 @@ async function requestCode() {
       startResendTimer();
       if (response.delivered === false)
         failure.value =
-          "Не удалось отправить код. Убедитесь, что у вас открыт чат с ботом @prohook_app_bot, и отправите код ещё раз.";
+          "Не удалось отправить код. Проверьте чат с ботом и отправите ещё раз.";
     }
   } catch (error) {
     const response = error as {
@@ -160,7 +164,7 @@ async function submitPassword() {
       startResendTimer();
       if (response.delivered === false)
         failure.value =
-          "Не удалось отправить код. Убедитесь, что у вас открыт чат с ботом @prohook_app_bot, и отправите код ещё раз.";
+          "Не удалось отправить код. Проверьте чат с ботом и отправите ещё раз.";
     }
   } catch (error) {
     const response = error as {
@@ -177,6 +181,30 @@ async function submitPassword() {
     pending.value = false;
   }
 }
+
+// Шаг 2в: вход через Telegram (шаринг номера) — код без ввода телефона.
+async function startTelegramLogin() {
+  if (contactState.value === "waiting") return;
+  const started = await contactStart("login");
+  if (started) step.value = "contact";
+}
+
+watch(contactState, (value) => {
+  if (value === "ready") {
+    challengeId.value = contactChallenge.value;
+    step.value = "code";
+    startResendTimer();
+    contactReset();
+  } else if (value === "expired") {
+    failure.value = contactFailure.value;
+    backToPhone();
+  } else if (value === "failed") {
+    // Отказ бота показываем на месте (nonce уже закрыт) — пользователь
+    // жмёт «Назад» и пробует другой способ.
+    failure.value = contactFailure.value;
+    contactReset();
+  }
+});
 
 // Шаг 3: код из Telegram.
 const resendSeconds = ref(0);
@@ -251,6 +279,7 @@ async function resendCode() {
 }
 
 function backToPhone() {
+  contactReset();
   step.value = "phone";
   password.value = "";
   code.value = "";
@@ -267,10 +296,10 @@ function backToPhone() {
     />
     <section class="auth-card" aria-labelledby="login-title">
       <h1 id="login-title">Вход</h1>
-      <p class="auth-intro">
-        Войдите по номеру телефона, чтобы видеть бонусы и личные данные.
-      </p>
+      <p class="auth-intro">Бонусы, резервы и личные данные.</p>
+
       <form
+        v-if="step !== 'contact'"
         ref="formElement"
         class="auth-form"
         novalidate
@@ -305,14 +334,10 @@ function backToPhone() {
               maxlength="32"
               :error="errors.phone"
             />
-            <p class="field__help">
-              Аккаунты без пароля войдут по коду из Telegram (@prohook_app_bot).
-            </p>
           </template>
           <template v-else-if="step === 'password'">
             <p class="auth-step-note">
-              Телефон: <strong>{{ phone }}</strong
-              >.
+              {{ phone }} ·
               <button type="button" class="text-link" @click="backToPhone">
                 Изменить
               </button>
@@ -331,7 +356,7 @@ function backToPhone() {
           </template>
           <template v-else>
             <p class="auth-step-note">
-              Код входа отправлен в чат бота <strong>@prohook_app_bot</strong>.
+              Код отправлен в чат бота <strong>@prohook_app_bot</strong>.
             </p>
             <UiField
               v-model="code"
@@ -346,7 +371,6 @@ function backToPhone() {
               :error="errors.code"
             />
             <p class="field__help">
-              Не пришёл код?
               <button
                 type="button"
                 class="text-link"
@@ -365,27 +389,71 @@ function backToPhone() {
         <p v-if="failure" role="alert" class="auth-failure">
           {{ failure }}
         </p>
-        <div class="auth-actions">
-          <UiButton type="submit" size="large" :loading="pending">{{
-            pending
-              ? "Проверяем…"
-              : step === "phone"
-                ? "Продолжить"
+        <div
+          class="auth-actions"
+          :class="{ 'auth-actions--stack': step === 'phone' }"
+        >
+          <template v-if="step === 'phone'">
+            <UiButton type="submit" size="large" :loading="pending">{{
+              pending ? "Проверяем…" : "Продолжить"
+            }}</UiButton>
+            <p class="auth-or"><span>или</span></p>
+            <UiButton
+              variant="secondary"
+              size="large"
+              class="auth-telegram"
+              @click.prevent="startTelegramLogin"
+              >Войти через Telegram</UiButton
+            >
+            <p class="auth-switch auth-links">
+              <NuxtLink to="/register">Регистрация</NuxtLink>
+              <span aria-hidden="true">·</span>
+              <NuxtLink
+                :to="`/reset-password?redirect=${encodeURIComponent(target)}`"
+                >Забыли пароль?</NuxtLink
+              >
+            </p>
+          </template>
+          <template v-else>
+            <UiButton type="submit" size="large" :loading="pending">{{
+              pending
+                ? "Проверяем…"
                 : step === "password"
                   ? "Войти"
                   : "Подтвердить код"
-          }}</UiButton>
-          <NuxtLink to="/register" class="auth-switch"
-            >Нет аккаунта? Зарегистрироваться</NuxtLink
-          >
-          <NuxtLink
-            v-if="step === 'password'"
-            :to="`/reset-password?redirect=${encodeURIComponent(target)}`"
-            class="auth-switch"
-            >Забыли пароль?</NuxtLink
-          >
+            }}</UiButton>
+            <p v-if="step === 'password'" class="auth-switch auth-links">
+              <NuxtLink
+                :to="`/reset-password?redirect=${encodeURIComponent(target)}`"
+                >Забыли пароль?</NuxtLink
+              >
+            </p>
+          </template>
         </div>
       </form>
+
+      <div v-else class="auth-form" aria-live="polite">
+        <p class="auth-step-note">
+          Нажмите «Поделиться номером» в открывшемся чате — код входа придёт
+          туда же.
+        </p>
+        <div class="auth-actions auth-actions--stack">
+          <a
+            class="button button--large"
+            :href="contactLink"
+            target="_blank"
+            rel="noopener"
+            >Открыть Telegram</a
+          >
+          <UiButton variant="secondary" @click="backToPhone">Назад</UiButton>
+        </div>
+        <p v-if="failure" role="alert" class="auth-failure">
+          {{ failure }}
+        </p>
+        <p class="caption auth-waiting" role="status">
+          {{ contactState === "waiting" ? "Ждём подтверждения…" : "" }}
+        </p>
+      </div>
     </section>
   </UiContainer>
 </template>
@@ -406,9 +474,8 @@ function backToPhone() {
   font-size: clamp(36px, 4vw, 48px);
 }
 .auth-intro {
-  margin: 16px 0 28px;
+  margin: 12px 0 24px;
   color: var(--text-secondary);
-  max-width: 40ch;
 }
 .auth-fields {
   display: grid;
@@ -423,29 +490,58 @@ function backToPhone() {
   color: var(--text-secondary);
 }
 .auth-failure {
-  margin-top: 20px;
+  margin-top: 16px;
   color: var(--ink);
   font-weight: var(--weight-medium);
 }
 .auth-actions {
-  margin-top: 28px;
+  margin-top: 24px;
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   gap: 16px 24px;
 }
+.auth-actions--stack {
+  display: grid;
+}
+.auth-actions--stack .button {
+  width: 100%;
+}
+.auth-or {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin: 0;
+  color: var(--text-secondary);
+  font-size: var(--font-caption);
+}
+.auth-or::before,
+.auth-or::after {
+  content: "";
+  flex: 1;
+  border-top: 1px solid var(--separator);
+}
 .auth-switch {
   font-size: var(--font-caption);
+}
+.auth-links {
+  display: flex;
+  gap: 8px;
+  margin: 0;
+}
+.auth-links a {
   text-decoration: underline;
 }
+.auth-waiting {
+  min-height: 1.2em;
+  margin-top: 16px;
+}
 @media (max-width: 479px) {
-  .auth-actions > .button {
+  .auth-actions--stack > .button {
     width: 100%;
   }
-  /* HIG 44×44: самостоятельная CTA-ссылка под кнопкой формы */
-  .auth-switch {
-    display: inline-flex;
-    align-items: center;
+  .auth-links {
+    justify-content: center;
     min-height: 44px;
   }
 }

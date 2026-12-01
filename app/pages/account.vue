@@ -475,14 +475,10 @@ async function submitUnlink() {
             привязан, аккаунт защищён только паролем.
           </p>
           <template v-if="linkState === 'pending'">
-            <ol class="security-steps">
-              <li>
-                Нажмите «Открыть Telegram» — откроется чат с ботом
-                @prohook_app_bot.
-              </li>
-              <li>Отправьте готовое сообщение кнопкой Start.</li>
-              <li>Вернитесь сюда — привязка подтвердится автоматически.</li>
-            </ol>
+            <p class="caption security-note">
+              Откроется чат бота — отправьте сообщение кнопкой Start, привязка
+              подтвердится автоматически.
+            </p>
             <div class="security-actions">
               <a
                 class="button"

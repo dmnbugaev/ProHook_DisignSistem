@@ -11,7 +11,10 @@ import type { RegistrationProfile } from "../../shared/utils/account";
  * каждой записи, как в session-store.
  */
 export type AuthChallengeKind =
-  "login-code" | "reset-code" | "link" | "register";
+  "login-code" | "reset-code" | "link" | "register" | "contact";
+
+/** Цель шаринга номера через бота (request_contact). */
+export type ContactPurpose = "login" | "recover";
 
 export interface AuthChallenge {
   id: string;
@@ -24,6 +27,12 @@ export interface AuthChallenge {
   secretHash: string;
   /** Заполненный chat_id после подтверждения ботом (link/register). */
   chatId: string | null;
+  /** Цель шаринга номера (kind === "contact"). */
+  purpose?: ContactPurpose;
+  /** Готовый кодовый челлендж после подтверждения контакта ботом. */
+  resultChallengeId?: string;
+  /** Текст отказа бота для показа на сайте (kind === "contact"). */
+  failureMessage?: string;
   attempts: number;
   resends: number;
   lastSentAt: string | null;
@@ -123,6 +132,61 @@ export async function createCodeChallenge(
   data.challenges.push(challenge);
   await persist(data);
   return challenge;
+}
+
+/**
+ * Ожидание шаринга номера через бота: браузер создаёт запрос и показывает
+ * deep-link, бот после request_contact возвращает номер, сайт отправляет
+ * код и привязывает результат к nonce для поллинга этим же браузером.
+ */
+export async function createContactChallenge(
+  purpose: ContactPurpose,
+  secretHash: string,
+  now = Date.now(),
+): Promise<AuthChallenge> {
+  const data = await load();
+  const nowIso = new Date(now).toISOString();
+  const challenge: AuthChallenge = {
+    id: randomUUID(),
+    kind: "contact",
+    userId: null,
+    profile: null,
+    secretHash,
+    chatId: null,
+    purpose,
+    attempts: 0,
+    resends: 0,
+    lastSentAt: nowIso,
+    createdAt: nowIso,
+    expiresAt: now + LINK_TTL_MS,
+  };
+  data.challenges.push(challenge);
+  await persist(data);
+  return challenge;
+}
+
+/** Кодовый челлендж готов (код отправлен в чат) — для поллинга браузера. */
+export async function resolveContactChallenge(
+  id: string,
+  resultChallengeId: string,
+): Promise<void> {
+  const data = await load();
+  const challenge = data.challenges.find((item) => item.id === id);
+  if (!challenge) return;
+  challenge.resultChallengeId = resultChallengeId;
+  await persist(data);
+}
+
+/** Бот сообщил об отказе — текст для показа на сайте и завершение. */
+export async function failContactChallenge(
+  id: string,
+  message: string,
+): Promise<void> {
+  const data = await load();
+  const challenge = data.challenges.find((item) => item.id === id);
+  if (!challenge) return;
+  challenge.failureMessage = message.slice(0, 300);
+  await persist(data);
 }
 
 /** Ожидающая привязка Telegram (кабинет) или регистрация (deep-link). */
