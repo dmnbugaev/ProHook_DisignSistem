@@ -15,6 +15,12 @@ export const SITE_URL = "https://прохук.рф";
 export const SITE_HOST_PUNYCODE = "xn--j1ahceql.xn--p1ai";
 
 /**
+ * Хост веб-приложения (кабинет, каталог): с миграции 29.11.2026 apex
+ * прохук.рф — статический лендинг, приложение Nuxt живёт на web.прохук.рф.
+ */
+export const APP_HOST_PUNYCODE = `web.${SITE_HOST_PUNYCODE}`;
+
+/**
  * Субдомен идентификации id.прохук.рф (решение владельца 30.11.2026):
  * вход, регистрация и восстановление пароля живут там, сессия — общая
  * cookie на .прохук.рф (SESSION_COOKIE_DOMAIN / NUXT_PUBLIC_COOKIE_DOMAIN).

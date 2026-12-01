@@ -25,21 +25,12 @@ const target = computed(() => {
     ? redirect
     : "/account";
 });
-const AUTH_PATHS = ["/login", "/register", "/reset-password"];
-/** Субдомен id.* — обычные страницы открываем на основном домене. */
 async function finishLogin(user: SessionUser) {
   setSessionUser(user);
   // Только технический факт успешного входа: без телефона, имени и
   // иных персональных данных.
   trackEvent("account_login_success");
-  const host = window.location.hostname;
-  if (host.startsWith("id.") && !AUTH_PATHS.includes(target.value)) {
-    window.location.assign(
-      `${window.location.protocol}//${host.slice(3)}${target.value}`,
-    );
-    return;
-  }
-  await navigateTo(target.value);
+  await afterAuthNavigate(target.value);
 }
 
 interface LoginResponse {

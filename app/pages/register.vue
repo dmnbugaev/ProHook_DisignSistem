@@ -77,7 +77,7 @@ async function pollStatus() {
       // Только технический факт успешной регистрации: персональные данные
       // (ФИО, телефон, дата рождения) в аналитику не передаются.
       trackEvent("account_registration_success");
-      await navigateTo(target.value);
+      await afterAuthNavigate(target.value);
       return;
     }
     if (status.status === "expired") {

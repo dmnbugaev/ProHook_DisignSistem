@@ -116,7 +116,7 @@ async function submitConfirm() {
     );
     setSessionUser(response.user);
     trackEvent("account_login_success");
-    await navigateTo(target.value);
+    await afterAuthNavigate(target.value);
   } catch (error) {
     const response = error as {
       statusCode?: number;
