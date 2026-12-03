@@ -10,6 +10,10 @@ const { loggedIn } = useSessionUser();
 const rootCategories = computed(
   () => meta.value?.categories.filter((item) => !item.parentId) ?? [],
 );
+// «Найдите своё» матчится по всем корневым категориям снимка: порядок в
+// МойСклад плавает (03.12.2026 «Табак для кальяна» уехал с 4-го места на
+// 17-е), срез первых шести ронял карточку. Срез нужен только блоку ссылок
+// «Разные направления» (BrandsSection).
 const categories = computed(() => rootCategories.value.slice(0, 6));
 // Статистика героя: суммы по корневым категориям (productCount считается при
 // сборке снимка; в старых фикстурах поля нет — герой скрывает блок).
@@ -56,7 +60,7 @@ useHead({
       :cities-count="meta?.cities.length"
     /><CategoriesSection
       v-if="catalogVisible && meta"
-      :categories="categories"
+      :categories="rootCategories"
     /><UiContainer v-else-if="catalogVisible && error" class="section"
       ><UiEmptyState title="Не удалось загрузить категории"
         >Попробуйте ещё раз.<template #action
