@@ -85,9 +85,9 @@ export default defineNuxtConfig({
     moyskladToken: "",
     telegramBotToken: "",
     telegramChatId: "",
-    // Тейка: ключ только server-side (см. server/services/teyca.ts);
-    // в клиентский бандл не попадает. TEYCA_API_KEY читается напрямую.
-    teycaApiKey: "",
+    // Лоя: токен только server-side (см. server/services/loyalty.ts);
+    // в клиентский бандл не попадает. LOYALTY_API_TOKEN читается напрямую.
+    loyaltyApiToken: "",
   },
   devtools: { enabled: false },
   components: [{ path: "~/components", pathPrefix: false }],

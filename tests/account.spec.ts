@@ -369,7 +369,7 @@ test("account page is protected for anonymous visitors", async ({ page }) => {
   expect(loyalty.status()).toBe(401);
 });
 
-test("loyalty block reports unavailability when Teyca is not configured", async ({
+test("loyalty block reports unavailability when Loya is not configured", async ({
   page,
 }) => {
   test.slow();
@@ -392,10 +392,8 @@ test("loyalty block reports unavailability when Teyca is not configured", async 
   ).toBeVisible();
 });
 
-test("loyalty block shows balance, level and discount from Teyca", async ({
-  page,
-}) => {
-  // Ответ Тейка подменяется на маршруте: проверяется отображение
+test("loyalty block shows balance and level from Loya", async ({ page }) => {
+  // Ответ «Лои» подменяется на маршруте: проверяется отображение
   // баланса без доступа к реальному API.
   await page.route("**/api/account/loyalty", async (route) => {
     await route.fulfill({
@@ -404,8 +402,7 @@ test("loyalty block shows balance, level and discount from Teyca", async ({
       body: JSON.stringify({
         status: "ok",
         balance: 1250,
-        loyaltyLevel: "Серебряный",
-        discount: "5%",
+        loyaltyLevel: "Свой",
       }),
     });
   });
@@ -415,11 +412,10 @@ test("loyalty block shows balance, level and discount from Teyca", async ({
     timeout: 15000,
   });
   await expect(page.locator(".account-bonus span")).toHaveText("бонусов");
-  await expect(page.getByText("Серебряный")).toBeVisible();
-  await expect(page.getByText("Скидка по карте: 5%")).toBeVisible();
+  await expect(page.getByText("Свой")).toBeVisible();
 });
 
-test("loyalty block explains a missing Teyca card without retry", async ({
+test("loyalty block explains a missing Loya member without retry", async ({
   page,
 }) => {
   await page.route("**/api/account/loyalty", async (route) => {

@@ -275,70 +275,63 @@ test("session store: token hashed on disk, expires, deleted", async () => {
   assert.equal(await sessionStore.getSession("nope"), undefined);
 });
 
-// ---- Teyca service: парсинг ответов без настоящих запросов -------------
+// ---- Loyalty service («Лоя», замена Тейки): стабы fetch ------------------
 
-const teyca = await jiti.import("../server/services/teyca.ts");
-const TEYCA_PASS = JSON.stringify({
-  user_id: "card-777",
-  bonus: "1250",
-  discount: "5%",
-  loyalty_level: "Серебряный",
-  phone: "+79876543211",
-});
+const loyalty = await jiti.import("../server/services/loyalty.ts");
 
-test("teyca: not configured without key", async () => {
-  delete process.env.TEYCA_API_KEY;
-  delete process.env.NUXT_TEYCA_API_KEY;
-  assert.equal(teyca.isTeycaConfigured(), false);
-  const result = await teyca.findTeycaClientIdByPhone("79876543211");
+test("loyalty: not configured without token", async () => {
+  delete process.env.LOYALTY_API_TOKEN;
+  assert.equal(loyalty.isLoyaltyConfigured(), false);
+  const result = await loyalty.getLoyaltySummaryByPhone("79876543211");
   assert.deepEqual(result, { ok: false, reason: "not-configured" });
 });
 
-test("teyca: finds client by phone and parses string bonus", async () => {
-  process.env.TEYCA_API_KEY = "test-key";
-  process.env.TEYCA_API_TOKEN = "instance-token";
-  const requests = [];
-  const search = await teyca.findTeycaClientIdByPhone(
+test("loyalty: balance by phone with tier name, token header set", async () => {
+  process.env.LOYALTY_API_TOKEN = "test-service-token";
+  process.env.LOYALTY_API_URL = "https://loyalty.example";
+  const summary = await loyalty.getLoyaltySummaryByPhone(
     "79876543211",
-    async () => {
-      requests.push("search");
+    async (url, init) => {
+      assert.equal(
+        url,
+        "https://loyalty.example/v1/integrations/website/balance?tenantSlug=prohook&phone=79876543211",
+      );
+      assert.equal(init?.headers?.["X-Service-Token"], "test-service-token");
       return new Response(
         JSON.stringify({
-          meta: { size: 1, limit: 20, offset: 0 },
-          passes: JSON.parse(TEYCA_PASS),
+          balancePoints: 1250,
+          status: "active",
+          progress: { tier: { key: "insider", name: "Свой" } },
         }),
       );
     },
   );
-  assert.deepEqual(search, { ok: true, value: { userId: "card-777" } });
-  assert.equal(requests.length, 1);
-
-  const pass = await teyca.getTeycaPassByUserId("card-777", async (url) => {
-    assert.ok(
-      url.startsWith(
-        "https://api.teyca.ru/v1/instance-token/passes/userid/card-777",
-      ),
-    );
-    return new Response(TEYCA_PASS);
+  assert.deepEqual(summary, {
+    ok: true,
+    value: { balance: 1250, loyaltyLevel: "Свой" },
   });
-  assert.equal(pass.ok, true);
-  assert.equal(pass.value.balance, 1250);
-  assert.equal(pass.value.discount, "5%");
-  assert.equal(pass.value.loyaltyLevel, "Серебряный");
-  delete process.env.TEYCA_API_KEY;
-  delete process.env.TEYCA_API_TOKEN;
+  delete process.env.LOYALTY_API_URL;
+  delete process.env.LOYALTY_API_TOKEN;
 });
 
-test("teyca: network failure maps to unavailable, keys never thrown", async () => {
-  process.env.TEYCA_API_KEY = "test-key";
-  process.env.TEYCA_API_TOKEN = "instance-token";
-  const failed = await teyca.getTeycaPassByUserId(
-    "card-777",
+test("loyalty: 404 means unlinked (no member yet), not a failure", async () => {
+  process.env.LOYALTY_API_TOKEN = "test-service-token";
+  const missing = await loyalty.getLoyaltySummaryByPhone(
+    "79876543211",
+    async () => new Response("Member not found", { status: 404 }),
+  );
+  assert.deepEqual(missing, { ok: true, value: null });
+  delete process.env.LOYALTY_API_TOKEN;
+});
+
+test("loyalty: network failure maps to unavailable, token never thrown", async () => {
+  process.env.LOYALTY_API_TOKEN = "test-service-token";
+  const failed = await loyalty.getLoyaltySummaryByPhone(
+    "79876543211",
     async () => new Response("boom", { status: 500 }),
   );
   assert.deepEqual(failed, { ok: false, reason: "unavailable" });
-  delete process.env.TEYCA_API_KEY;
-  delete process.env.TEYCA_API_TOKEN;
+  delete process.env.LOYALTY_API_TOKEN;
 });
 
 // ---- rate limit ---------------------------------------------------------

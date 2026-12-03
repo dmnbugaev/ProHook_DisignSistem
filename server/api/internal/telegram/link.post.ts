@@ -16,7 +16,6 @@ import {
   findUserByTelegramChatId,
   updateUser,
 } from "../../../services/user-store";
-import { findTeycaClientIdByPhone } from "../../../services/teyca";
 
 /**
  * Внутренний вызов ProHook_MiniApp → сайт: пользователь нажал Start
@@ -133,10 +132,8 @@ export default defineEventHandler(async (event) => {
   }
   await attachUserToChallenge(challenge.id, user.id);
   await attachChatToChallenge(challenge.id, chatId);
-  // Привязка карты Тейка по телефону — best effort, как в прежней регистрации.
-  const found = await findTeycaClientIdByPhone(user.phone);
-  if (found.ok && found.value.userId)
-    await updateUser(user.id, { teycaClientId: found.value.userId });
+  // Бонусная карта больше не привязывается на сайте: «Лоя» резолвит
+  // участника по телефону сети (интеграция декабря 2026).
   return {
     ok: true,
     message:

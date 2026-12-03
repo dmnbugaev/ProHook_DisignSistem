@@ -78,7 +78,7 @@ server/
   services/catalog-cache.ts  приватный снимок и обновление в фоне
   services/user-store.ts     пользователи (JSON, Argon2id, атомарная запись)
   services/session-store.ts  сессии (SHA-256-хеши токенов, TTL 30 дней)
-  services/teyca.ts          TeycaService — только server-side интеграция Тейка
+  services/loyalty.ts        LoyaltyService — server-side интеграция «Лои» (бонусы)
 ```
 
 Pinia не требуется: глобального состояния мало, используются Nuxt `useState` и `useCookie`. Новые runtime-зависимости не добавлялись. Tailwind не вводился: исходный проект использует собственный CSS.
@@ -89,7 +89,7 @@ Pinia не требуется: глобального состояния мал�
 - `GET /api/products`: `{ items, total, page, pageCount }`.
 - `GET /api/products/:slug`: `Product` или HTTP 404.
 - `POST /api/auth/register`, `POST /api/auth/login`, `POST /api/auth/logout`, `GET /api/auth/me`: аккаунты (см. ниже).
-- `GET /api/account/loyalty`: бонусы Тейка для вошедшего пользователя.
+- `GET /api/account/loyalty`: бонусы «Лои» для вошедшего пользователя.
 
 Query: `q`, `category`, `minPrice`, `maxPrice`, `available=1`, `storeId`, `sort`, `page`, `limit`. Внутренние подборки дополнительно используют `excludeId`.
 
@@ -187,19 +187,20 @@ SHA-256 токена, logout инвалидирует запись на серв
 с аккаунта — единственный источник для `canViewProductImages`; cookie гейта
 считается только декларацией для просмотра каталога.
 
-Тейка (`server/services/teyca.ts`): официальный API `https://api.teyca.ru`.
-Основной ключ `TEYCA_API_KEY` передаётся в заголовке `Authorization` и живёт
-только на сервере. Токен экземпляра берётся из `TEYCA_API_TOKEN` либо
-создаётся автоматически (`/v1/authorization` с идентификатором
-`TEYCA_IDENTIFIER`) и сохраняется в `ACCOUNT_DATA_DIR`. Поиск клиента —
-`GET /v1/{token}/passes?search=phone=…`, баланс — `GET /v1/{token}/passes/userid/…`
-(поле `bonus` приходит строкой). Клиент в Тейка автоматически не создаётся:
-карта выдаётся в магазине, сайт лишь привязывает её по телефону при
-регистрации или первом открытии «Моих бонусов». Тейка — единственный источник
-баланса; при недоступности API блок показывает «Не удалось загрузить
-информацию о бонусах», а в server-лог пишется причина без ключей и телефонов.
+Бонусная система «Лоя» (`server/services/loyalty.ts`, заменила Тейку в
+декабре 2026): баланс личного кабинета читается из
+`GET /v1/integrations/website/balance?tenantSlug=prohook&phone=…` на
+`LOYALTY_API_URL` (по умолчанию `https://loyalty.прохук.рф`). Авторизация —
+сервис-токен сети `LOYALTY_API_TOKEN` (совпадает с
+`WEBSITE_API_TOKEN_PROHOOK` в `.env` «Лои») в заголовке `X-Service-Token`,
+только server-side. «Лоя» резолвит участника по телефону сети, отдельной
+привязки карты на сайте больше нет: участника нет (HTTP 404) → блок
+«Бонусная карта пока не привязана» (карта выдаётся в магазине), при
+недоступности API — «Не удалось загрузить информацию о бонусах», причина
+пишется в server-лог без токенов и телефонов. Показываются баланс
+(`balancePoints`) и уровень (`progress.tier.name` — «Друг»/«Свой»/«Босс»).
 
-Ключ Тейка — секрет: он не попадает в клиентский бандл, DOM, логи и ответы
+Токен «Лои» — секрет: он не попадает в клиентский бандл, DOM, логи и ответы
 API. Все запросы выполняются только из Nitro-обработчиков.
 
 ## Партнёрские заявки и Telegram
