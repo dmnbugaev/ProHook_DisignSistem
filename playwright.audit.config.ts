@@ -52,6 +52,9 @@ export default defineConfig({
       TELEGRAM_LINK_SECRET: "e2e-telegram-link-secret",
       SESSION_COOKIE_DOMAIN: "",
       NUXT_PUBLIC_COOKIE_DOMAIN: "",
+      // Снегопад в аудите выключен: метрики вёрстки детерминированы в любую
+      // дату (эффект проверяется в основном конфиге, tests/snowfall.spec.ts).
+      NUXT_PUBLIC_SNOWFALL_MODE: "off",
       AUTH_TEST_FIXED_CODE: "123456",
       AUTH_TEST_LEGACY_REGISTER: "1",
       SESSION_COOKIE_INSECURE: "1",

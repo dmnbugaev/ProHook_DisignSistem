@@ -81,6 +81,12 @@ export default defineNuxtConfig({
       // id.* действовал на основном домене. Переменная окружения:
       // NUXT_PUBLIC_COOKIE_DOMAIN. Пусто (dev/e2e) — host-only cookie.
       cookieDomain: "",
+      // Снегопад (app/plugins/snowfall.client.ts): auto — по ежегодному
+      // расписанию 1 декабря — 15 января (Europe/Moscow, конфиг и диапазоны
+      // слоёв — app/utils/snowfall/config.ts); on — всегда (предпросмотр
+      // в любое время года); off — никогда. Переменная окружения:
+      // NUXT_PUBLIC_SNOWFALL_MODE.
+      snowfallMode: "auto",
     },
     moyskladToken: "",
     telegramBotToken: "",

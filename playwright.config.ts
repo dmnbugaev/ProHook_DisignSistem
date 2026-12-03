@@ -61,6 +61,15 @@ export default defineConfig({
               process.env.NUXT_PUBLIC_METRIKA_ENABLED,
           }
         : {}),
+      // Снегопад в e2e по умолчанию выключен: базовые спецификации остаются
+      // детерминированными в любую дату запуска. Сам эффект прогоняется
+      // отдельно:
+      //   NUXT_PUBLIC_SNOWFALL_MODE=on npx playwright test tests/snowfall.spec.ts
+      ...(process.env.NUXT_PUBLIC_SNOWFALL_MODE
+        ? {
+            NUXT_PUBLIC_SNOWFALL_MODE: process.env.NUXT_PUBLIC_SNOWFALL_MODE,
+          }
+        : { NUXT_PUBLIC_SNOWFALL_MODE: "off" }),
       // Изолированные аккаунты тестов; Secure-cookie отключается для
       // локальной проверки production-сборки по http. Пороги rate-limit
       // подняты: все спецификации идут с одного 127.0.0.1.
