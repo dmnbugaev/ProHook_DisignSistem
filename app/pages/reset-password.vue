@@ -1,16 +1,17 @@
 <script setup lang="ts">
-import type { SessionUser } from "~~/shared/types/account";
+import type { OtpChannel, SessionUser } from "~~/shared/types/account";
 import { passwordConfirmError, passwordError } from "~~/shared/utils/account";
 
 usePageSeo(
   "Восстановление пароля",
-  "Код сброса приходит в чат бота @prohook_app_bot.",
+  "Код сброса приходит в чат бота @prohook_app_bot или по SMS.",
 );
 
 // Восстановление по коду из привязанного Telegram (решение владельца
 // 30.11.2026): привязка из восстановления невозможна — чат не доказывает
 // владение номером. Основной путь — шаринг номера кнопкой бота; ручной
-// ввод телефона оставлен как запасной.
+// ввод телефона оставлен как запасной. Аккаунтам без Telegram код
+// доступен по SMS на номер аккаунта — владение номером доказывает SMS.
 type Step = "share" | "share-wait" | "phone" | "confirm";
 const step = ref<Step>("share");
 const phone = ref("");
@@ -35,9 +36,16 @@ const {
   deepLink: contactLink,
   challengeId: contactChallenge,
   failure: contactFailure,
+  channel: contactChannel,
+  channels: contactChannels,
+  phoneMasked: contactPhoneMasked,
   start: contactStart,
   reset: contactReset,
 } = useContactShare();
+// Канал доставки кода сброса и доступные каналы аккаунта.
+const otpChannel = ref<OtpChannel>("telegram");
+const otpChannels = ref<OtpChannel[]>(["telegram"]);
+const phoneMasked = ref("");
 
 async function openShare() {
   failure.value = "";
@@ -48,8 +56,12 @@ async function openShare() {
 watch(contactState, (value) => {
   if (value === "ready") {
     challengeId.value = contactChallenge.value;
+    otpChannel.value = contactChannel.value;
+    otpChannels.value = contactChannels.value;
+    phoneMasked.value = contactPhoneMasked.value;
     contactReset();
     step.value = "confirm";
+    startResendTimer();
   } else if (value === "expired") {
     failure.value = contactFailure.value;
     contactReset();
@@ -62,7 +74,7 @@ watch(contactState, (value) => {
   }
 });
 
-// Ручной путь: телефон → код уходит в привязанный чат.
+// Ручной путь: телефон → код уходит в привязанный чат либо по SMS.
 async function submitPhone() {
   if (pending.value) return;
   failure.value = "";
@@ -82,15 +94,24 @@ async function submitPhone() {
       challengeId: string;
       delivered: boolean;
       fatal: boolean;
+      channel?: OtpChannel;
+      channels?: OtpChannel[];
+      phoneMasked?: string;
+      message?: string;
     }>("/api/auth/reset/start", {
       method: "POST",
       body: { phone: phone.value.trim() },
       retry: 0,
     });
     challengeId.value = response.challengeId;
+    if (response.channel) otpChannel.value = response.channel;
+    if (response.channels?.length) otpChannels.value = response.channels;
+    if (response.phoneMasked) phoneMasked.value = response.phoneMasked;
     step.value = "confirm";
+    startResendTimer();
     if (response.delivered === false)
-      failure.value = "Не удалось отправить код. Попробуйте ещё раз.";
+      failure.value =
+        response.message ?? "Не удалось отправить код. Попробуйте ещё раз.";
   } catch (error) {
     const response = error as {
       statusCode?: number;
@@ -102,6 +123,57 @@ async function submitPhone() {
       response.statusCode === 429
         ? "Слишком много попыток. Попробуйте через 15 минут."
         : (response.data?.data?.message ?? "Не удалось отправить код.");
+  } finally {
+    pending.value = false;
+  }
+}
+
+// Повторная отправка кода сброса; с параметром — смена канала (прежний
+// код аннулируется, challengeId меняется — обновляем).
+const resendSeconds = ref(0);
+let resendTimer: ReturnType<typeof setInterval> | undefined;
+function startResendTimer() {
+  resendSeconds.value = 60;
+  if (resendTimer) clearInterval(resendTimer);
+  resendTimer = setInterval(() => {
+    resendSeconds.value -= 1;
+    if (resendSeconds.value <= 0 && resendTimer) clearInterval(resendTimer);
+  }, 1000);
+}
+onBeforeUnmount(() => resendTimer && clearInterval(resendTimer));
+
+async function resendCode(channel?: OtpChannel) {
+  if (pending.value || resendSeconds.value > 0) return;
+  failure.value = "";
+  pending.value = true;
+  try {
+    const response = await $fetch<{
+      challengeId: string;
+      delivered: boolean;
+      fatal: boolean;
+      channel: OtpChannel;
+      switched: boolean;
+      message?: string;
+    }>("/api/auth/reset/resend", {
+      method: "POST",
+      body: {
+        challengeId: challengeId.value,
+        ...(channel ? { channel } : {}),
+      },
+      retry: 0,
+    });
+    challengeId.value = response.challengeId;
+    otpChannel.value = response.channel;
+    startResendTimer();
+    if (response.delivered === false)
+      failure.value =
+        response.message ?? "Не удалось отправить код. Попробуйте ещё раз.";
+  } catch (error) {
+    const response = error as {
+      statusCode?: number;
+      data?: { data?: { message?: string } };
+    };
+    failure.value = response.data?.data?.message ?? "Не удалось отправить код.";
   } finally {
     pending.value = false;
   }
@@ -172,6 +244,9 @@ function backToShare() {
   challengeId.value = "";
   errors.value = {};
   failure.value = "";
+  otpChannel.value = "telegram";
+  otpChannels.value = ["telegram"];
+  phoneMasked.value = "";
 }
 </script>
 
@@ -267,9 +342,18 @@ function backToShare() {
             />
           </template>
           <template v-else>
+            <OtpChannelPanel
+              :channel="otpChannel"
+              :channels="otpChannels"
+              :phone-masked="phoneMasked"
+              :seconds="resendSeconds"
+              :pending="pending"
+              @resend="resendCode()"
+              @switch="resendCode"
+            />
             <UiField
               v-model="code"
-              label="Код из Telegram"
+              :label="otpChannel === 'sms' ? 'Код из SMS' : 'Код из Telegram'"
               name="code"
               type="text"
               inputmode="numeric"

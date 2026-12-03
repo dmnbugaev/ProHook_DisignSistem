@@ -2,13 +2,20 @@ import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import { randomUUID } from "node:crypto";
 import { resolve } from "node:path";
 import type { RegistrationProfile } from "../../shared/utils/account";
+import type { OtpChannel } from "./otp/channels";
+import {
+  OTP_MAX_ATTEMPTS,
+  OTP_MAX_RESENDS,
+  OTP_RESEND_COOLDOWN_MS,
+  OTP_TTL_MS,
+} from "./otp/config";
 
 /**
  * Одноразовые задачи идентификации: коды входа/восстановления, ожидающие
  * привязки Telegram (кабинет) и незавершённые регистрации (deep-link).
- * В хранилище попадает только SHA-256 кода/токена — утечка файла не даёт
- * ни кодов, ни чужих чатов. TTL короткий; истёкшие записи чистятся при
- * каждой записи, как в session-store.
+ * В хранилище попадает только HMAC кода/токена с ключом OTP_SECRET —
+ * утечка файла не даёт ни кодов, ни чужих чатов. TTL короткий; истёкшие
+ * записи чистятся при каждой записи, как в session-store.
  */
 export type AuthChallengeKind =
   "login-code" | "reset-code" | "link" | "register" | "contact";
@@ -23,8 +30,13 @@ export interface AuthChallenge {
   userId: string | null;
   /** Профиль незавершённой регистрации (kind === "register"). */
   profile: RegistrationProfile | null;
-  /** SHA-256 кода (6 цифр) или токена deep-link, hex. */
+  /** HMAC кода (6 цифр) или токена deep-link, hex. */
   secretHash: string;
+  /**
+   * Канал доставки кода (login-code/reset-code). Отсутствует у записей,
+   * созданных до появления SMS — они доставлялись в Telegram.
+   */
+  channel?: OtpChannel;
   /** Заполненный chat_id после подтверждения ботом (link/register). */
   chatId: string | null;
   /** Цель шаринга номера (kind === "contact"). */
@@ -51,13 +63,13 @@ const DATA_DIR = resolve(
 );
 const FILE = resolve(DATA_DIR, "auth-challenges.json");
 
-/** Код входа/восстановления действует 10 минут. */
-export const CODE_TTL_MS = 10 * 60 * 1000;
+/** Код входа/восстановления действует OTP_TTL_SECONDS (по умолчанию 5 минут). */
+export const CODE_TTL_MS = OTP_TTL_MS;
 /** Ожидание привязки Telegram (кабинет/регистрация) — 15 минут. */
 export const LINK_TTL_MS = 15 * 60 * 1000;
-export const MAX_VERIFY_ATTEMPTS = 5;
-export const MAX_RESENDS = 3;
-export const RESEND_COOLDOWN_MS = 60 * 1000;
+export const MAX_VERIFY_ATTEMPTS = OTP_MAX_ATTEMPTS;
+export const MAX_RESENDS = OTP_MAX_RESENDS;
+export const RESEND_COOLDOWN_MS = OTP_RESEND_COOLDOWN_MS;
 
 let file: ChallengeFile | undefined;
 let queue: Promise<unknown> = Promise.resolve();
@@ -103,14 +115,21 @@ async function aliveById(id: string): Promise<AuthChallenge | undefined> {
 /**
  * Создаёт челлендж с кодом (login-code/reset-code) и гасит прежние
  * незакрытые челленджи того же вида для этого пользователя: код всегда
- * ровно один.
+ * ровно один — новый код аннулирует старый, в том числе при смене канала
+ * доставки. carry переносит попытки ввода и счётчик отправок, чтобы смена
+ * канала не сбрасывала лимиты (защита от обхода через переключение).
  */
 export async function createCodeChallenge(
   kind: "login-code" | "reset-code",
   userId: string,
   secretHash: string,
-  now = Date.now(),
+  options: {
+    channel?: OtpChannel;
+    now?: number;
+    carry?: { attempts: number; resends: number };
+  } = {},
 ): Promise<AuthChallenge> {
+  const now = options.now ?? Date.now();
   const data = await load();
   data.challenges = data.challenges.filter(
     (item) =>
@@ -122,9 +141,10 @@ export async function createCodeChallenge(
     userId,
     profile: null,
     secretHash,
+    channel: options.channel ?? "telegram",
     chatId: null,
-    attempts: 0,
-    resends: 0,
+    attempts: options.carry?.attempts ?? 0,
+    resends: options.carry?.resends ?? 0,
     lastSentAt: new Date(now).toISOString(),
     createdAt: new Date(now).toISOString(),
     expiresAt: now + CODE_TTL_MS,
@@ -262,6 +282,7 @@ export async function recordVerifyAttempt(
 export async function recordResend(
   id: string,
   secretHash: string,
+  channel?: OtpChannel,
   now = Date.now(),
 ): Promise<AuthChallenge | undefined> {
   const data = await load();
@@ -269,6 +290,7 @@ export async function recordResend(
   if (!challenge || !isAlive(challenge)) return undefined;
   challenge.resends += 1;
   challenge.secretHash = secretHash;
+  if (channel) challenge.channel = channel;
   challenge.lastSentAt = new Date(now).toISOString();
   await persist(data);
   return challenge;

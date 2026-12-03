@@ -12,8 +12,8 @@ import { verifyAuthSecret } from "../../../services/telegram-2fa";
 import { findUserById } from "../../../services/user-store";
 
 /**
- * Второй шаг входа: проверка кода из Telegram (2FA парольного входа или
- * единственный фактор passwordless-аккаунта). На успех — сессия.
+ * Второй шаг входа: проверка кода из Telegram или SMS (2FA парольного
+ * входа или единственный фактор passwordless-аккаунта). На успех — сессия.
  */
 export default defineEventHandler(async (event) => {
   const body = (await guardJsonRequest(event, 1024)) as {
@@ -60,7 +60,10 @@ export default defineEventHandler(async (event) => {
       statusCode: 401,
       statusMessage: "Invalid code",
       data: {
-        message: "Неверный код. Проверьте чат с ботом @prohook_app_bot.",
+        message:
+          (challenge.channel ?? "telegram") === "sms"
+            ? "Неверный код. Проверьте SMS-сообщение на телефоне."
+            : "Неверный код. Проверьте чат с ботом @prohook_app_bot.",
       },
     });
   }

@@ -1,11 +1,13 @@
 import { ref } from "vue";
+import type { OtpChannel } from "~~/shared/types/account";
 
 /**
  * «Поделиться номером через Telegram»: сайт создаёт nonce и deep-link,
  * пользователь жмёт Start и кнопку «Поделиться номером» в боте, бот
  * передаёт контакт сайту, код уходит в чат, а этот браузер забирает
  * challengeId поллингом. Единый сценарий для входа и восстановления
- * пароля — телефон вручную вводить не нужно.
+ * пароля — телефон вручную вводить не нужно. Вместе с challengeId
+ * приходят канал доставки и доступные каналы (для переключателя SMS).
  */
 export function useContactShare() {
   const state = ref<"idle" | "waiting" | "ready" | "failed" | "expired">(
@@ -15,6 +17,9 @@ export function useContactShare() {
   const nonceId = ref("");
   const challengeId = ref("");
   const failure = ref("");
+  const channel = ref<OtpChannel>("telegram");
+  const channels = ref<OtpChannel[]>(["telegram"]);
+  const phoneMasked = ref("");
   let pollTimer: ReturnType<typeof setTimeout> | undefined;
   let deadline = 0;
 
@@ -60,12 +65,20 @@ export function useContactShare() {
         status: "pending" | "ready" | "failed" | "expired";
         challengeId?: string;
         message?: string;
+        channel?: OtpChannel;
+        channels?: OtpChannel[];
+        phoneMasked?: string;
       }>("/api/auth/contact/status", {
         query: { id: nonceId.value },
         retry: 0,
       });
       if (response.status === "ready" && response.challengeId) {
         challengeId.value = response.challengeId;
+        channel.value = response.channel ?? "telegram";
+        channels.value = response.channels?.length
+          ? response.channels
+          : ["telegram"];
+        phoneMasked.value = response.phoneMasked ?? "";
         state.value = "ready";
         return;
       }
@@ -96,7 +109,20 @@ export function useContactShare() {
     deepLink.value = "";
     challengeId.value = "";
     failure.value = "";
+    channel.value = "telegram";
+    channels.value = ["telegram"];
+    phoneMasked.value = "";
   }
 
-  return { state, deepLink, challengeId, failure, start, reset };
+  return {
+    state,
+    deepLink,
+    challengeId,
+    failure,
+    channel,
+    channels,
+    phoneMasked,
+    start,
+    reset,
+  };
 }

@@ -1,10 +1,11 @@
 import {
-  createHash,
+  createHmac,
   randomBytes,
   randomInt,
   timingSafeEqual,
 } from "node:crypto";
 import { telegramSilenced } from "../utils/telegram-silence";
+import { OTP_TTL_MINUTES, otpSecret } from "./otp/config";
 
 /**
  * Доставка одноразовых кодов входа/восстановления через бота
@@ -68,9 +69,13 @@ export function fixedTestAuthCode(): string | null {
   return /^\d{6}$/.test(code) ? code : null;
 }
 
-/** В хранилище попадает только SHA-256 кода/токена. */
+/**
+ * В хранилище попадает только HMAC-SHA256 кода/токена с ключом OTP_SECRET:
+ * утечка файла не даёт ни кодов, ни чужих чатов, а подбор по файлу
+ * невозможен без серверного секрета.
+ */
 export function hashAuthSecret(secret: string): string {
-  return createHash("sha256").update(secret, "utf8").digest("hex");
+  return createHmac("sha256", otpSecret()).update(secret, "utf8").digest("hex");
 }
 
 /** Сверка секрета с сохранённым хешем за постоянное время. */
@@ -83,6 +88,14 @@ export function verifyAuthSecret(secret: string, hash: string): boolean {
 
 export type AuthCodePurpose = "login" | "reset";
 
+function minutesWord(minutes: number): string {
+  const mod10 = minutes % 10;
+  const mod100 = minutes % 100;
+  if (mod10 === 1 && mod100 !== 11) return "минуту";
+  if (mod10 >= 2 && mod10 <= 4 && (mod100 < 12 || mod100 > 14)) return "минуты";
+  return "минут";
+}
+
 export function authCodeMessage(
   code: string,
   purpose: AuthCodePurpose,
@@ -93,7 +106,7 @@ export function authCodeMessage(
       : "Код входа на прохук.рф";
   return [
     `${intro}: ${code}.`,
-    "Действителен 10 минут.",
+    `Действителен ${OTP_TTL_MINUTES} ${minutesWord(OTP_TTL_MINUTES)}.`,
     "Никому его не сообщайте — сотрудники ПроХук код не спрашивают.",
   ].join("\n");
 }

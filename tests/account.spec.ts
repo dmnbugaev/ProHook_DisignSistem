@@ -307,7 +307,11 @@ test("passwordless account logs in with the Telegram code", async ({
   await openAuthPage(page, "/login");
   await page.getByLabel("Телефон", { exact: true }).fill(phone);
   await page.getByRole("button", { name: "Продолжить" }).click();
-  // Пароля у аккаунта нет: сервер сразу просит код (фиксированный в e2e).
+  // Пароля нет: сайт спрашивает способ доставки (Telegram по умолчанию)…
+  await page
+    .getByRole("radio", { name: /Код в Telegram/ })
+    .click({ timeout: 15000 });
+  // …и сразу выдаёт код (фиксированный в e2e).
   await expect(page.getByLabel("Код из Telegram")).toBeVisible({
     timeout: 15000,
   });
@@ -569,10 +573,14 @@ test("register and login forms work on mobile viewport", async ({ page }) => {
   await expect(link).toBeVisible();
   await expect(await link.boundingBox()).toBeTruthy();
   await page.getByRole("button", { name: "Выйти" }).click();
-  // Пётр passwordless — кодовый вход на мобильной ширине.
+  // Пётр passwordless — кодовый вход на мобильной ширине (выбор канала
+  // доставки тоже должен быть удобен на узком экране).
   await openAuthPage(page, "/login");
   await page.getByLabel("Телефон", { exact: true }).fill(phone);
   await page.getByRole("button", { name: "Продолжить" }).click();
+  await page
+    .getByRole("radio", { name: /Код в Telegram/ })
+    .click({ timeout: 15000 });
   await page.getByLabel("Код из Telegram").fill("123456");
   await page.getByRole("button", { name: "Подтвердить код" }).click();
   await expect(page).toHaveURL(/\/account$/, { timeout: 15000 });

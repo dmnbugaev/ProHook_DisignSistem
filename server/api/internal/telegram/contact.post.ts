@@ -85,9 +85,10 @@ export default defineEventHandler(async (event) => {
 
   const issued = await issueAuthCode(
     purpose === "login" ? "login-code" : "reset-code",
-    user.id,
-    chatId,
+    user,
     purpose === "login" ? "login" : "reset",
+    // Код уходит в чат, из которого пришло подтверждение контакта.
+    "telegram",
   );
   await resolveContactChallenge(challenge.id, issued.challengeId);
   return {

@@ -1,20 +1,28 @@
-import { normalizePhone } from "../../../../shared/utils/account";
+import { maskPhone, normalizePhone } from "../../../../shared/utils/account";
 import { allowResetStart } from "../../../utils/auth-rate-limit";
 import { guardJsonRequest } from "../../../utils/request-guard";
-import { issueAuthCode } from "../../../utils/auth-code";
+import { issueAuthCode, otpChannelsFor } from "../../../utils/auth-code";
+import { resolveChannelId, smsChannel } from "../../../services/otp/channels";
 import { findUserByPhone } from "../../../services/user-store";
 
 /**
- * «Забыл пароль», шаг 1: код восстановления уходит ТОЛЬКО в привязанный
+ * «Забыл пароль», шаг 1: код восстановления уходит в привязанный
  * Telegram (решение владельца 30.11.2026 — привязывать Telegram из
- * восстановления нельзя: чат не доказывает владение номером). После
- * подтверждения кода 2FA включается автоматически.
+ * восстановления нельзя: чат не доказывает владение номером), а если
+ * чата нет — по SMS на номер аккаунта: владение номером SMS как раз
+ * доказывает. После подтверждения кода 2FA включается автоматически.
+ * Неизвестный номер получает тот же отказ, что и аккаунт без каналов —
+ * существование номера не раскрывается.
  */
 export default defineEventHandler(async (event) => {
-  const body = (await guardJsonRequest(event, 4096)) as { phone?: unknown };
+  const body = (await guardJsonRequest(event, 4096)) as {
+    phone?: unknown;
+    channel?: unknown;
+  };
   const phone = normalizePhone(
     typeof body.phone === "string" ? body.phone : "",
   );
+  const channel = resolveChannelId(body.channel);
   if (!phone)
     throw createError({
       statusCode: 422,
@@ -28,34 +36,42 @@ export default defineEventHandler(async (event) => {
     throw createError({ statusCode: 429, statusMessage: "Too many requests" });
   }
   const user = await findUserByPhone(phone);
-  if (!user || !user.telegramChatId)
-    // Один ответ и для неизвестного номера, и для без Telegram.
+  // SMS-восстановление доступно любому аккаунту с валидным номером;
+  // Telegram — только с привязанным чатом.
+  const recoveryPossible =
+    !!user && (!!user.telegramChatId || smsChannel.available(user));
+  if (!recoveryPossible)
+    // Один ответ и для неизвестного номера, и для аккаунта без каналов.
     throw createError({
       statusCode: 422,
       statusMessage: "Recovery unavailable",
       data: {
         message:
-          "Восстановить пароль по коду нельзя: к этому номеру не привязан Telegram. Обратитесь в магазин ПроХук — сотрудники восстановят доступ по документу.",
+          "Восстановить пароль по коду нельзя: к этому номеру не привязан Telegram, а SMS-коды недоступны. Обратитесь в магазин ПроХук — сотрудники восстановят доступ по документу.",
       },
     });
-  if (user.passwordHash == null)
+  if (user!.passwordHash == null)
     throw createError({
       statusCode: 422,
       statusMessage: "Recovery unavailable",
       data: {
         message:
-          "У этого аккаунта пароль не установлен. Войдите кодом из Telegram на странице входа.",
+          "У этого аккаунта пароль не установлен. Войдите кодом на странице входа.",
       },
     });
   const issued = await issueAuthCode(
     "reset-code",
-    user.id,
-    user.telegramChatId,
+    user!,
     "reset",
+    channel ?? undefined,
   );
   return {
     challengeId: issued.challengeId,
     delivered: issued.delivered,
     fatal: issued.fatal,
+    channel: issued.channel,
+    message: issued.message,
+    channels: otpChannelsFor(user!),
+    phoneMasked: maskPhone(user!.phone),
   };
 });

@@ -31,6 +31,12 @@ export function formatPhone(phone: string): string {
   return `+7 ${phone.slice(1, 4)} ${phone.slice(4, 7)}-${phone.slice(7, 9)}-${phone.slice(9)}`;
 }
 
+/** 79991234567 → «+7 999 ***-**-67»: для показа рядом с каналом SMS. */
+export function maskPhone(phone: string): string {
+  if (!/^7\d{10}$/.test(phone)) return phone;
+  return `+7 ${phone.slice(1, 4)} ***-**-${phone.slice(9)}`;
+}
+
 /** YYYY-MM-DD → DD.MM.YYYY (для витрины). */
 export function formatDateOfBirth(isoDate: string): string {
   if (!/^\d{4}-\d{2}-\d{2}$/.test(isoDate)) return isoDate;

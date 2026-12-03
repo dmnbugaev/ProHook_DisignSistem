@@ -76,14 +76,17 @@ export default defineEventHandler(async (event) => {
       statusCode: 401,
       statusMessage: "Invalid code",
       data: {
-        message: "Неверный код. Проверьте чат с ботом @prohook_app_bot.",
+        message:
+          (challenge.channel ?? "telegram") === "sms"
+            ? "Неверный код. Проверьте SMS-сообщение на телефоне."
+            : "Неверный код. Проверьте чат с ботом @prohook_app_bot.",
       },
     });
   }
   const user = challenge.userId
     ? await findUserById(challenge.userId)
     : undefined;
-  if (!user || user.passwordHash == null || !user.telegramChatId)
+  if (!user || user.passwordHash == null)
     throw createError({
       statusCode: 401,
       statusMessage: "Challenge expired",
@@ -93,7 +96,9 @@ export default defineEventHandler(async (event) => {
     });
   const updatedUser = await updateUser(user.id, {
     passwordHash: await hashPassword(password),
-    // Доступ к чату только что доказан — двухфакторная защита включена.
+    // Владение каналом доставки (чат или номер) только что доказано —
+    // двухфакторная защита включена (для аккаунта без Telegram поле
+    // включено «на вырост»: сработает после первой привязки чата).
     telegram2faEnabled: true,
   });
   if (!updatedUser)

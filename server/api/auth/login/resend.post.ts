@@ -1,30 +1,25 @@
 import { allowCodeVerify } from "../../../utils/auth-rate-limit";
 import { guardJsonRequest } from "../../../utils/request-guard";
-import {
-  findChallenge,
-  recordResend,
-  RESEND_COOLDOWN_MS,
-  MAX_RESENDS,
-} from "../../../services/auth-challenge-store";
-import {
-  authCodeMessage,
-  generateAuthCode,
-  hashAuthSecret,
-  sendTelegramAuthText,
-} from "../../../services/telegram-2fa";
+import { findChallenge } from "../../../services/auth-challenge-store";
+import { resendAuthCode, type CodeChallenge } from "../../../utils/auth-code";
+import { resolveChannelId } from "../../../services/otp/channels";
 import { findUserById } from "../../../services/user-store";
 
 /**
- * Повторная отправка кода входа. Значение кода меняется (plaintext
- * не хранится), попытки ввода не сбрасываются. Ограничения: не чаще
- * раза в минуту, не больше трёх повторов на челлендж.
+ * Повторная отправка кода входа или смена канала доставки (channel):
+ * прежний код аннулируется, счётчики попыток и отправок переносятся —
+ * переключение Telegram↔SMS лимиты не сбрасывает. Значение кода меняется
+ * (plaintext не хранится). Ограничения: не чаще раза в минуту (общий
+ * для обоих каналов), не больше OTP_MAX_RESENDS на сессию подтверждения.
  */
 export default defineEventHandler(async (event) => {
   const body = (await guardJsonRequest(event, 1024)) as {
     challengeId?: unknown;
+    channel?: unknown;
   };
   const challengeId =
     typeof body.challengeId === "string" ? body.challengeId : "";
+  const channel = resolveChannelId(body.channel);
   if (!allowCodeVerify(getRequestIP(event) ?? "unknown")) {
     setResponseHeader(event, "Retry-After", 900);
     throw createError({ statusCode: 429, statusMessage: "Too many requests" });
@@ -37,50 +32,52 @@ export default defineEventHandler(async (event) => {
       data: { message: "Код не найден или устарел. Начните вход заново." },
     });
   const user = await findUserById(challenge.userId);
-  if (!user?.telegramChatId)
+  if (!user)
     throw createError({
       statusCode: 401,
       statusMessage: "Challenge expired",
       data: { message: "Код не найден или устарел. Начните вход заново." },
     });
-  const now = Date.now();
-  if (challenge.resends >= MAX_RESENDS)
+  const result = await resendAuthCode(
+    // kind проверен выше: сужение для TS (интерфейс — не discriminated union).
+    challenge as CodeChallenge,
+    user,
+    "login",
+    channel ?? undefined,
+  );
+  if (!result.ok) {
+    if (result.reason === "cooldown") {
+      setResponseHeader(
+        event,
+        "Retry-After",
+        Math.ceil(result.retryAfterMs / 1000),
+      );
+      throw createError({
+        statusCode: 429,
+        statusMessage: "Cooldown",
+        data: { message: "Повтор будет доступен через минуту." },
+      });
+    }
+    if (result.reason === "resends-exhausted")
+      throw createError({
+        statusCode: 429,
+        statusMessage: "Too many resends",
+        data: { message: "Слишком много отправок. Начните вход заново." },
+      });
     throw createError({
-      statusCode: 429,
-      statusMessage: "Too many resends",
-      data: { message: "Слишком много отправок. Начните вход заново." },
-    });
-  const elapsed = challenge.lastSentAt
-    ? now - new Date(challenge.lastSentAt).getTime()
-    : Infinity;
-  if (elapsed < RESEND_COOLDOWN_MS) {
-    setResponseHeader(
-      event,
-      "Retry-After",
-      Math.ceil((RESEND_COOLDOWN_MS - elapsed) / 1000),
-    );
-    throw createError({
-      statusCode: 429,
-      statusMessage: "Cooldown",
-      data: { message: "Повтор будет доступен через минуту." },
+      statusCode: 422,
+      statusMessage: "Channel unavailable",
+      data: {
+        message: "Этот способ получения кода недоступен. Выберите другой.",
+      },
     });
   }
-  // Новый код вместо прежнего: plaintext в хранилище не живёт.
-  const code = generateAuthCode();
-  const updated = await recordResend(challenge.id, hashAuthSecret(code), now);
-  if (!updated)
-    throw createError({
-      statusCode: 401,
-      statusMessage: "Challenge expired",
-      data: { message: "Код не найден или устарел. Начните вход заново." },
-    });
-  const send = await sendTelegramAuthText(
-    user.telegramChatId,
-    authCodeMessage(code, "login"),
-  );
   return {
-    challengeId: challenge.id,
-    delivered: send.delivered,
-    fatal: send.fatal,
+    challengeId: result.challengeId,
+    delivered: result.delivered,
+    fatal: result.fatal,
+    channel: result.channel,
+    switched: result.switched,
+    message: result.message,
   };
 });

@@ -111,6 +111,16 @@ export default defineConfig({
       NUXT_PUBLIC_COOKIE_DOMAIN: "",
       AUTH_TEST_FIXED_CODE: "123456",
       AUTH_TEST_LEGACY_REGISTER: "1",
+      // SMS-канал OTP (МТС Exolve): ключ затёрт — живых отправок нет,
+      // доставка уходит в silence-заглушку (TELEGRAM_SILENT=1 глушит и
+      // SMS), коды фиксированные. Канал явно включён: локальный .env
+      // владельца может содержать MTS_EXOLVE_ENABLED=false, а dotenv его
+      // не перезапишет. Пороги SMS-лимитов подняты: аккаунтные хранилища
+      // e2e персистят между прогонами, а спеки шлют несколько кодов подряд.
+      MTS_EXOLVE_API_KEY: "",
+      MTS_EXOLVE_ENABLED: "true",
+      OTP_MAX_SENDS_PER_HOUR: "1000",
+      OTP_SMS_DAILY_LIMIT: "1000",
       // Капча и Telegram-уведомления в e2e отключены (нет ключей);
       // их логика покрыта unit-тестами (tests/reservation.test.mjs).
     },

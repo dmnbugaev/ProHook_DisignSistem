@@ -1,8 +1,13 @@
-import { normalizePhone, toSessionUser } from "../../../shared/utils/account";
+import {
+  maskPhone,
+  normalizePhone,
+  toSessionUser,
+} from "../../../shared/utils/account";
 import { allowLogin } from "../../utils/auth-rate-limit";
 import { guardJsonRequest } from "../../utils/request-guard";
-import { issueAuthCode } from "../../utils/auth-code";
+import { issueAuthCode, otpChannelsFor } from "../../utils/auth-code";
 import { startSession } from "../../utils/session";
+import { resolveChannelId } from "../../services/otp/channels";
 import {
   findUserByPhone,
   verifyDummyPassword,
@@ -13,8 +18,12 @@ import {
  * Вход. Пароль опционален:
  *  — с паролем (легаси-аккаунты): как раньше, но при привязанном и
  *    включённом Telegram вместо сессии выдаётся челлендж 2FA — код уходит
- *    в чат, сессию создаёт /api/auth/login/verify;
- *  — без пароля: только passwordless-аккаунты — код входа в Telegram.
+ *    в чат (или по SMS, если пользователь выбрал этот канал), сессию
+ *    создаёт /api/auth/login/verify;
+ *  — без пароля: только passwordless-аккаунты — код входа в Telegram
+ *    либо SMS (канал выбирает клиент; по умолчанию Telegram).
+ * Канал доставки принимает только тот, что доступен аккаунту: подменить
+ * номер или чужой чат запросом нельзя.
  * Единое «Неверный телефон или пароль» для неизвестных номеров и чужих
  * паролей; время ответа выравнивается dummy-проверкой.
  */
@@ -28,11 +37,13 @@ export default defineEventHandler(async (event) => {
   const body = (await guardJsonRequest(event, 4096)) as {
     phone?: unknown;
     password?: unknown;
+    channel?: unknown;
   };
   const phone = normalizePhone(
     typeof body.phone === "string" ? body.phone : "",
   );
   const password = typeof body.password === "string" ? body.password : "";
+  const channel = resolveChannelId(body.channel);
   if (!phone) {
     throw createError({
       statusCode: 422,
@@ -63,24 +74,30 @@ export default defineEventHandler(async (event) => {
       await verifyDummyPassword("");
       throw createError(INVALID);
     }
-    if (!user.telegramChatId)
+    const channels = otpChannelsFor(user);
+    if (channels.length === 0)
       // Passwordless-аккаунты создаются вместе с привязкой; ветка
-      // страховочная — без чата войти некуда.
+      // страховочная — доставить код некуда.
       throw createError({
         statusCode: 401,
         statusMessage: "Invalid credentials",
         data: {
           message:
-            "Код отправить некуда: к аккаунту не привязан Telegram. Обратитесь в магазин.",
+            "Код отправить некуда: к аккаунту не привязан Telegram, SMS-коды отключены. Обратитесь в магазин.",
         },
       });
     const issued = await issueAuthCode(
       "login-code",
-      user.id,
-      user.telegramChatId,
+      user,
       "login",
+      channel ?? undefined,
     );
-    return { status: "code_required", ...issued };
+    return {
+      status: "code_required" as const,
+      ...issued,
+      channels,
+      phoneMasked: maskPhone(user.phone),
+    };
   }
 
   // Парольный вход.
@@ -95,12 +112,17 @@ export default defineEventHandler(async (event) => {
   if (user.telegramChatId && user.telegram2faEnabled) {
     const issued = await issueAuthCode(
       "login-code",
-      user.id,
-      user.telegramChatId,
+      user,
       "login",
+      channel ?? undefined,
     );
-    return { status: "2fa_required", ...issued };
+    return {
+      status: "2fa_required" as const,
+      ...issued,
+      channels: otpChannelsFor(user),
+      phoneMasked: maskPhone(user.phone),
+    };
   }
   await startSession(event, user.id);
-  return { status: "ok", user: toSessionUser(user) };
+  return { status: "ok" as const, user: toSessionUser(user) };
 });

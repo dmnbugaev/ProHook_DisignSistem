@@ -1,16 +1,19 @@
 <script setup lang="ts">
-import type { SessionUser } from "~~/shared/types/account";
+import type { OtpChannel, SessionUser } from "~~/shared/types/account";
 import { validateLogin } from "~~/shared/utils/account";
 
 usePageSeo("Вход", "Личный кабинет ПроХук: бонусы и личные данные.");
 
-type Step = "phone" | "password" | "code" | "contact";
+type Step = "phone" | "password" | "channel" | "code" | "contact";
 const step = ref<Step>("phone");
 const {
   state: contactState,
   deepLink: contactLink,
   challengeId: contactChallenge,
   failure: contactFailure,
+  channel: contactChannel,
+  channels: contactChannels,
+  phoneMasked: contactPhoneMasked,
   start: contactStart,
   reset: contactReset,
 } = useContactShare();
@@ -23,6 +26,10 @@ const failure = ref("");
 const pending = ref(false);
 const formElement = ref<HTMLFormElement>();
 const route = useRoute();
+// Канал доставки кода и доступные аккаунту каналы (Telegram по умолчанию).
+const otpChannel = ref<OtpChannel>("telegram");
+const otpChannels = ref<OtpChannel[]>(["telegram"]);
+const phoneMasked = ref("");
 const target = computed(() => {
   const redirect =
     typeof route.query.redirect === "string" ? route.query.redirect : "";
@@ -45,6 +52,23 @@ interface LoginResponse {
   challengeId?: string;
   delivered?: boolean;
   fatal?: boolean;
+  channel?: OtpChannel;
+  channels?: OtpChannel[];
+  phoneMasked?: string;
+  message?: string;
+}
+
+/** Запоминаем канал/каналы из ответа и показываем сбой доставки. */
+function applyDelivery(response: LoginResponse) {
+  if (response.channel) otpChannel.value = response.channel;
+  if (response.channels?.length) otpChannels.value = response.channels;
+  if (response.phoneMasked) phoneMasked.value = response.phoneMasked;
+  if (response.delivered === false)
+    failure.value =
+      response.message ??
+      (otpChannel.value === "sms"
+        ? "Не удалось отправить SMS. Проверьте номер и попробуйте ещё раз."
+        : "Не удалось отправить код. Проверьте чат с ботом и отправьте ещё раз.");
 }
 
 function describeError(statusCode: number | undefined, message?: string) {
@@ -65,7 +89,7 @@ function focusInvalid() {
   });
 }
 
-// Шаг 1: телефон → пароль или код.
+// Шаг 1: телефон → пароль, выбор канала или код.
 async function submitPhone() {
   if (pending.value) return;
   failure.value = "";
@@ -78,11 +102,25 @@ async function submitPhone() {
   }
   pending.value = true;
   try {
-    const mode = await $fetch<{ mode: "password" | "code" }>(
-      "/api/auth/login/identify",
-      { method: "POST", body: { phone: phone.value.trim() }, retry: 0 },
-    );
+    const mode = await $fetch<{
+      mode: "password" | "code";
+      channels?: OtpChannel[];
+      phoneMasked?: string;
+    }>("/api/auth/login/identify", {
+      method: "POST",
+      body: { phone: phone.value.trim() },
+      retry: 0,
+    });
     if (mode.mode === "code") {
+      if (mode.channels && mode.channels.length > 1) {
+        // Доступно несколько каналов — пользователь выбирает способ
+        // до первой отправки.
+        otpChannels.value = mode.channels;
+        phoneMasked.value = mode.phoneMasked ?? "";
+        step.value = "channel";
+        return;
+      }
+      if (mode.channels?.length === 1) otpChannels.value = mode.channels;
       await requestCode();
       return;
     }
@@ -103,22 +141,25 @@ async function submitPhone() {
   }
 }
 
-// Шаг 2а: кодовый вход (passwordless) и шаг 2б: пароль → 2FA.
+// Шаг 2а: кодовый вход (passwordless) и шаг 2б: пароль → 2FA. Канал
+// необязателен: сервер доставляет выбранным, а по умолчанию — Telegram.
 // Без guard по pending: submitPhone вызывает это с уже поднятым pending.
-async function requestCode() {
+async function requestCode(channel?: OtpChannel) {
   failure.value = "";
   pending.value = true;
   try {
     const response = await callApi("/api/auth/login", {
       phone: phone.value.trim(),
+      ...(channel ? { channel } : {}),
     });
-    if (response.status === "code_required") {
+    if (
+      response.status === "code_required" ||
+      response.status === "2fa_required"
+    ) {
       challengeId.value = response.challengeId ?? "";
       step.value = "code";
       startResendTimer();
-      if (response.delivered === false)
-        failure.value =
-          "Не удалось отправить код. Проверьте чат с ботом и отправите ещё раз.";
+      applyDelivery(response);
     }
   } catch (error) {
     const response = error as {
@@ -162,9 +203,7 @@ async function submitPassword() {
       challengeId.value = response.challengeId ?? "";
       step.value = "code";
       startResendTimer();
-      if (response.delivered === false)
-        failure.value =
-          "Не удалось отправить код. Проверьте чат с ботом и отправите ещё раз.";
+      applyDelivery(response);
     }
   } catch (error) {
     const response = error as {
@@ -192,6 +231,9 @@ async function startTelegramLogin() {
 watch(contactState, (value) => {
   if (value === "ready") {
     challengeId.value = contactChallenge.value;
+    otpChannel.value = contactChannel.value;
+    otpChannels.value = contactChannels.value;
+    phoneMasked.value = contactPhoneMasked.value;
     step.value = "code";
     startResendTimer();
     contactReset();
@@ -220,7 +262,7 @@ function startResendTimer() {
 onBeforeUnmount(() => resendTimer && clearInterval(resendTimer));
 
 async function submitCode() {
-  if (pending.value) return;
+  if (pending.value || step.value !== "code") return;
   failure.value = "";
   errors.value = /^\d{6}$/.test(code.value.trim())
     ? {}
@@ -256,17 +298,34 @@ async function submitCode() {
   }
 }
 
-async function resendCode() {
+// Повторная отправка; с параметром — смена канала (прежний код сервер
+// аннулирует, challengeId меняется — обновляем).
+async function resendCode(channel?: OtpChannel) {
   if (pending.value || resendSeconds.value > 0) return;
   failure.value = "";
   pending.value = true;
   try {
-    await $fetch("/api/auth/login/resend", {
+    const response = await $fetch<{
+      challengeId: string;
+      delivered: boolean;
+      fatal: boolean;
+      channel: OtpChannel;
+      switched: boolean;
+      message?: string;
+    }>("/api/auth/login/resend", {
       method: "POST",
-      body: { challengeId: challengeId.value },
+      body: {
+        challengeId: challengeId.value,
+        ...(channel ? { channel } : {}),
+      },
       retry: 0,
     });
+    challengeId.value = response.challengeId;
+    otpChannel.value = response.channel;
     startResendTimer();
+    if (response.delivered === false)
+      failure.value =
+        response.message ?? "Не удалось отправить код. Попробуйте ещё раз.";
   } catch (error) {
     const response = error as {
       statusCode?: number;
@@ -286,6 +345,9 @@ function backToPhone() {
   challengeId.value = "";
   errors.value = {};
   failure.value = "";
+  otpChannel.value = "telegram";
+  otpChannels.value = ["telegram"];
+  phoneMasked.value = "";
 }
 </script>
 
@@ -319,7 +381,9 @@ function backToPhone() {
                 ? "Телефон"
                 : step === "password"
                   ? "Телефон и пароль"
-                  : "Код из Telegram"
+                  : step === "channel"
+                    ? "Способ получения кода"
+                    : "Код подтверждения"
             }}
           </legend>
           <template v-if="step === 'phone'">
@@ -354,13 +418,30 @@ function backToPhone() {
               :error="errors.password"
             />
           </template>
-          <template v-else>
+          <template v-else-if="step === 'channel'">
             <p class="auth-step-note">
-              Код отправлен в чат бота <strong>@prohook_app_bot</strong>.
+              Куда отправить код входа? Способ можно сменить позже.
             </p>
+            <OtpChannelChoice
+              :channels="otpChannels"
+              :phone-masked="phoneMasked"
+              :pending="pending"
+              @select="requestCode"
+            />
+          </template>
+          <template v-else>
+            <OtpChannelPanel
+              :channel="otpChannel"
+              :channels="otpChannels"
+              :phone-masked="phoneMasked"
+              :seconds="resendSeconds"
+              :pending="pending"
+              @resend="resendCode()"
+              @switch="resendCode"
+            />
             <UiField
               v-model="code"
-              label="Код из Telegram"
+              :label="otpChannel === 'sms' ? 'Код из SMS' : 'Код из Telegram'"
               name="code"
               type="text"
               inputmode="numeric"
@@ -370,20 +451,6 @@ function backToPhone() {
               maxlength="6"
               :error="errors.code"
             />
-            <p class="field__help">
-              <button
-                type="button"
-                class="text-link"
-                :disabled="pending || resendSeconds > 0"
-                @click="resendCode"
-              >
-                {{
-                  resendSeconds > 0
-                    ? `Отправить ещё раз (через ${resendSeconds} с)`
-                    : "Отправить ещё раз"
-                }}
-              </button>
-            </p>
           </template>
         </fieldset>
         <p v-if="failure" role="alert" class="auth-failure">
@@ -415,13 +482,26 @@ function backToPhone() {
             </p>
           </template>
           <template v-else>
-            <UiButton type="submit" size="large" :loading="pending">{{
-              pending
-                ? "Проверяем…"
-                : step === "password"
-                  ? "Войти"
-                  : "Подтвердить код"
-            }}</UiButton>
+            <UiButton
+              v-if="step !== 'channel'"
+              type="submit"
+              size="large"
+              :loading="pending"
+              >{{
+                pending
+                  ? "Проверяем…"
+                  : step === "password"
+                    ? "Войти"
+                    : "Подтвердить код"
+              }}</UiButton
+            >
+            <UiButton
+              v-else
+              variant="secondary"
+              size="large"
+              @click="backToPhone"
+              >Назад</UiButton
+            >
             <p v-if="step === 'password'" class="auth-switch auth-links">
               <NuxtLink
                 :to="`/reset-password?redirect=${encodeURIComponent(target)}`"
