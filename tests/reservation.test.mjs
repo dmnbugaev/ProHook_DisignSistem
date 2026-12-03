@@ -791,3 +791,11 @@ test("catalog query accepts bounded id lists for the selection page", () => {
   assert.equal(parseCatalogQuery({}).ids, undefined);
   assert.equal(parseCatalogQuery({ ids: "" }).ids, undefined);
 });
+
+test("catalog query flag hasImages switches to products with photos only", () => {
+  // Витрина «Новинок» на главной (мандат владельца 03.12.2026) просит
+  // сервер отобрать только товары с фотографией в снимке.
+  assert.equal(parseCatalogQuery({}).hasImages, false);
+  assert.equal(parseCatalogQuery({ hasImages: "1" }).hasImages, true);
+  assert.equal(parseCatalogQuery({ hasImages: "0" }).hasImages, false);
+});

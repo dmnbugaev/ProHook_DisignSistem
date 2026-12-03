@@ -38,6 +38,9 @@ test("catalog content is absent from server HTML until age is confirmed", async 
   });
   const allowedHtml = await allowed.text();
   expect(allowedHtml).toContain("Подставка 01");
+  // «Новинки» на главной — только товары с фотографией в снимке (мандат
+  // владельца 03.12.2026): «Подставка 02» без снимка в витрину не попадает.
+  expect(allowedHtml).not.toContain("Подставка 02");
   await page.context().addCookies([
     {
       name: "prohook-age-confirmed",

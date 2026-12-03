@@ -3,6 +3,9 @@ const { store } = useStoreSelection();
 const { data, error, status, refresh } = await useProducts(() => ({
   sort: "newest",
   limit: 4,
+  // Мандат владельца 03.12.2026: в «Новинках» — только товары, у которых
+  // уже есть фотография (фильтр по снимку на сервере, см. hasImages).
+  hasImages: 1,
   storeId: store.value?.id,
 }));
 </script>

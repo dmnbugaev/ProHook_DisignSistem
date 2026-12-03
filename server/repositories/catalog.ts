@@ -213,6 +213,10 @@ export const catalogRepository: CatalogRepository = {
         (query.maxPrice === undefined ||
           price(product) <= query.maxPrice * 100) &&
         (!query.available || available(product)) &&
+        // hasImages смотрит на снимок (до сессионного ограничения
+        // изображений): витрине «Новинок» нужны товары, у которых фото
+        // есть в каталоге, а не у конкретного посетителя.
+        (!query.hasImages || product.images.length > 0) &&
         product.id !== query.excludeId
       ))
         return false;

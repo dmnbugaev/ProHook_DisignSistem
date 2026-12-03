@@ -9,6 +9,8 @@ export interface CatalogQuery {
   minPrice?: number;
   maxPrice?: number;
   available: boolean;
+  /** Только товары с фотографией в снимке (витрина «Новинок» на главной). */
+  hasImages: boolean;
   storeId: string;
   sort: CatalogSort;
   page: number;
