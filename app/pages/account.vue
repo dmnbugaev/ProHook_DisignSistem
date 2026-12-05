@@ -4,7 +4,6 @@ import {
   formatDateOfBirth,
   formatPhone,
   fullName,
-  pluralBonus,
 } from "~~/shared/utils/account";
 
 usePageSeo("Личный кабинет", "Бонусы ПроХук и личные данные.");
@@ -330,19 +329,7 @@ async function submitUnlink() {
             >
           </template>
         </template>
-        <template v-else-if="loyalty?.status === 'ok'">
-          <p class="account-bonus">
-            {{ loyalty.balance }}
-            <span>{{ pluralBonus(loyalty.balance ?? 0) }}</span>
-          </p>
-          <p class="caption">
-            <template v-if="loyalty.loyaltyLevel"
-              >Уровень: {{ loyalty.loyaltyLevel }}. </template
-            ><template v-if="loyalty.discount"
-              >Скидка по карте: {{ loyalty.discount }}. </template
-            >Бонусами можно оплатить до 100% покупки на кассе магазинов ПроХук.
-          </p>
-        </template>
+        <LoyaltyCard v-else-if="loyalty?.status === 'ok'" :loyalty="loyalty" />
         <p v-else class="account-bonus--empty">{{ loyaltyMessage }}</p>
       </section>
 
@@ -630,17 +617,6 @@ async function submitUnlink() {
   letter-spacing: 0.02em;
   text-transform: uppercase;
   margin-bottom: 20px;
-}
-.account-bonus {
-  font-size: clamp(40px, 5vw, 64px);
-  font-weight: 800;
-  letter-spacing: -0.03em;
-  line-height: 1.1;
-}
-.account-bonus span {
-  font-size: 0.5em;
-  font-weight: 700;
-  color: var(--text-secondary);
 }
 .account-bonus--loading {
   color: var(--text-secondary);

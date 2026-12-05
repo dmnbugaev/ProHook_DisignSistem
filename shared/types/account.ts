@@ -61,14 +61,58 @@ export interface MeResponse {
 export type LoyaltyAvailability =
   "ok" | "unlinked" | "unavailable" | "unauthorized";
 
+/** Условия программы «Лоя» (из tenants.settings.programTerms сети). */
+export interface LoyaltyProgram {
+  name: string;
+  /** Курс начисления: столько рублей покупки = 1 балл. */
+  earnRateRoublesToPoint: number;
+  /** Курс списания: столько баллов = 1 ₽ скидки. */
+  spendRatePointsToRouble: number;
+  /** Максимальная доля покупки, оплачиваемая баллами, в процентах. */
+  maxPaidRatePercents: number;
+  /** Начисляются ли баллы на часть покупки, оплаченную баллами. */
+  earnWhileRedeeming: boolean;
+}
+
 /** Ответ GET /api/account/loyalty. */
 export interface LoyaltyResponse {
   status: LoyaltyAvailability;
-  /** Целое число бонусов по карте Тейка (status === "ok"). */
+  /** Целое число бонусов (1 бонус = 1 ₽ скидки на кассе). */
   balance?: number;
-  /** Уровень лояльности из Тейка, если передан. */
+  /** Статус счёта в «Лое» (active/…). */
+  accountStatus?: string;
+  /** Статус участника в «Лое» («blocked» — карта заблокирована). */
+  memberStatus?: string;
+  /** Ключ тира («friend»/«insider»/«boss») — для лестницы статусов. */
+  tierKey?: string;
+  /** Название тира из «Лои» («Друг»/«Свой»/«Босс»). */
   loyaltyLevel?: string;
-  /** Скидка по карте из Тейка (например «10%»), если передана. */
-  discount?: string;
+  /** Личный кешбэк текущего месяца, целые проценты. */
+  cashbackPercent?: number;
+  /** Прогресс до следующей ступени +1% (0..1); null — уже максимум. */
+  nextStepProgress?: number | null;
+  /** Ближайшее сгорание баллов, если есть. */
+  expiring?: { points: number; expiresAt: string };
+  /** Условия программы для блока «Программа». */
+  program?: LoyaltyProgram;
+  message?: string;
+}
+
+/** Одна операция по баллам (из GET /api/account/loyalty-history). */
+export interface LoyaltyHistoryItem {
+  id: string;
+  /** accrual | redemption | refund | adjustment | expire | import_opening. */
+  entryType: string;
+  /** Знаковая дельта баллов. */
+  points: number;
+  balanceAfter: number;
+  createdAt: string;
+  reason: string | null;
+}
+
+/** Ответ GET /api/account/loyalty-history. */
+export interface LoyaltyHistoryResponse {
+  status: LoyaltyAvailability;
+  items?: LoyaltyHistoryItem[];
   message?: string;
 }

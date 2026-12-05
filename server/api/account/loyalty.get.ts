@@ -42,8 +42,23 @@ export default defineEventHandler(async (event) => {
   return {
     status: "ok" as const,
     balance: summary.value.balance,
+    ...(summary.value.accountStatus
+      ? { accountStatus: summary.value.accountStatus }
+      : {}),
+    ...(summary.value.memberStatus
+      ? { memberStatus: summary.value.memberStatus }
+      : {}),
+    ...(summary.value.tierKey ? { tierKey: summary.value.tierKey } : {}),
     ...(summary.value.loyaltyLevel
       ? { loyaltyLevel: summary.value.loyaltyLevel }
       : {}),
+    ...(typeof summary.value.cashbackPercent === "number"
+      ? {
+          cashbackPercent: summary.value.cashbackPercent,
+          nextStepProgress: summary.value.nextStepProgress ?? null,
+        }
+      : {}),
+    ...(summary.value.expiring ? { expiring: summary.value.expiring } : {}),
+    ...(summary.value.program ? { program: summary.value.program } : {}),
   };
 });

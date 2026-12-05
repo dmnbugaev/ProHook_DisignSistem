@@ -286,7 +286,7 @@ test("loyalty: not configured without token", async () => {
   assert.deepEqual(result, { ok: false, reason: "not-configured" });
 });
 
-test("loyalty: balance by phone with tier name, token header set", async () => {
+test("loyalty: balance by phone with full progress, token header set", async () => {
   process.env.LOYALTY_API_TOKEN = "test-service-token";
   process.env.LOYALTY_API_URL = "https://loyalty.example";
   const summary = await loyalty.getLoyaltySummaryByPhone(
@@ -301,15 +301,100 @@ test("loyalty: balance by phone with tier name, token header set", async () => {
         JSON.stringify({
           balancePoints: 1250,
           status: "active",
-          progress: { tier: { key: "insider", name: "Свой" } },
+          memberStatus: "active",
+          progress: {
+            tier: { key: "insider", name: "Свой" },
+            cashback: { percent: 5, nextStepProgress: 0.4 },
+            expiry: [
+              {
+                earnedPeriod: "2026-12",
+                points: 300,
+                expiresAt: "2027-01-01T00:00:00.000Z",
+              },
+            ],
+          },
+          program: {
+            name: "Лоя",
+            earnRateRoublesToPoint: 33.3,
+            spendRatePointsToRouble: 1,
+            maxPaidRatePercents: 100,
+            earnWhileRedeeming: false,
+          },
         }),
       );
     },
   );
   assert.deepEqual(summary, {
     ok: true,
-    value: { balance: 1250, loyaltyLevel: "Свой" },
+    value: {
+      balance: 1250,
+      accountStatus: "active",
+      memberStatus: "active",
+      tierKey: "insider",
+      loyaltyLevel: "Свой",
+      cashbackPercent: 5,
+      nextStepProgress: 0.4,
+      expiring: { points: 300, expiresAt: "2027-01-01T00:00:00.000Z" },
+      program: {
+        name: "Лоя",
+        earnRateRoublesToPoint: 33.3,
+        spendRatePointsToRouble: 1,
+        maxPaidRatePercents: 100,
+        earnWhileRedeeming: false,
+      },
+    },
   });
+  delete process.env.LOYALTY_API_URL;
+  delete process.env.LOYALTY_API_TOKEN;
+});
+
+test("loyalty: history maps ledger items, 404 means unlinked", async () => {
+  process.env.LOYALTY_API_TOKEN = "test-service-token";
+  process.env.LOYALTY_API_URL = "https://loyalty.example";
+  const history = await loyalty.getLoyaltyHistoryByPhone(
+    "79876543211",
+    5,
+    async (url, init) => {
+      assert.equal(
+        url,
+        "https://loyalty.example/v1/integrations/website/history?tenantSlug=prohook&phone=79876543211&limit=5",
+      );
+      assert.equal(init?.headers?.["X-Service-Token"], "test-service-token");
+      return new Response(
+        JSON.stringify({
+          items: [
+            {
+              id: "e1",
+              entryType: "accrual",
+              points: 150,
+              balanceAfter: 1250,
+              createdAt: "2026-12-01T10:00:00.000Z",
+              reason: null,
+            },
+          ],
+        }),
+      );
+    },
+  );
+  assert.deepEqual(history, {
+    ok: true,
+    value: [
+      {
+        id: "e1",
+        entryType: "accrual",
+        points: 150,
+        balanceAfter: 1250,
+        createdAt: "2026-12-01T10:00:00.000Z",
+        reason: null,
+      },
+    ],
+  });
+  const missing = await loyalty.getLoyaltyHistoryByPhone(
+    "79876543211",
+    5,
+    async () => new Response("Member not found", { status: 404 }),
+  );
+  assert.deepEqual(missing, { ok: true, value: null });
   delete process.env.LOYALTY_API_URL;
   delete process.env.LOYALTY_API_TOKEN;
 });

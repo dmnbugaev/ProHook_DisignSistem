@@ -396,9 +396,11 @@ test("loyalty block reports unavailability when Loya is not configured", async (
   ).toBeVisible();
 });
 
-test("loyalty block shows balance and level from Loya", async ({ page }) => {
-  // Ответ «Лои» подменяется на маршруте: проверяется отображение
-  // баланса без доступа к реальному API.
+test("loyalty card shows balance, cashback, tier ladder and history", async ({
+  page,
+}) => {
+  // Ответы «Лои» подменяются на маршрутах: проверяется отображение
+  // карты клуба без доступа к реальному API.
   await page.route("**/api/account/loyalty", async (route) => {
     await route.fulfill({
       status: 200,
@@ -406,17 +408,131 @@ test("loyalty block shows balance and level from Loya", async ({ page }) => {
       body: JSON.stringify({
         status: "ok",
         balance: 1250,
+        accountStatus: "active",
+        memberStatus: "active",
+        tierKey: "insider",
         loyaltyLevel: "Свой",
+        cashbackPercent: 5,
+        nextStepProgress: 0.4,
+        program: {
+          name: "Лоя",
+          earnRateRoublesToPoint: 33.3,
+          spendRatePointsToRouble: 1,
+          maxPaidRatePercents: 100,
+          earnWhileRedeeming: false,
+        },
+      }),
+    });
+  });
+  await page.route("**/api/account/loyalty-history", async (route) => {
+    await route.fulfill({
+      status: 200,
+      contentType: "application/json",
+      body: JSON.stringify({
+        status: "ok",
+        items: [
+          {
+            id: "1",
+            entryType: "accrual",
+            points: 150,
+            balanceAfter: 1250,
+            createdAt: "2026-12-01T10:00:00.000Z",
+            reason: null,
+          },
+          {
+            id: "2",
+            entryType: "redemption",
+            points: -300,
+            balanceAfter: 1100,
+            createdAt: "2026-11-28T10:00:00.000Z",
+            reason: null,
+          },
+        ],
       }),
     });
   });
   await register(page);
   await expect(page).toHaveURL(/\/account$/, { timeout: 20000 });
+  // Баланс «набегает» анимацией — ждём финальное значение.
   await expect(page.locator(".account-bonus")).toContainText("1250", {
     timeout: 15000,
   });
   await expect(page.locator(".account-bonus span")).toHaveText("бонусов");
-  await expect(page.getByText("Свой")).toBeVisible();
+  // Бейдж текущего статуса и лестница клуба.
+  await expect(page.locator(".loyalty-tier-badge")).toHaveText("Свой");
+  await expect(
+    page.locator(".loyalty-ladder__step--current .loyalty-ladder__name"),
+  ).toHaveText("Свой");
+  await expect(
+    page.locator(".loyalty-ladder__name", { hasText: "Босс" }),
+  ).toBeVisible();
+  // Кешбэк-метр с прогресс-баром до следующей ступени.
+  await expect(page.getByText("Личный кешбэк")).toBeVisible();
+  await expect(page.locator(".loyalty-cashback")).toContainText("5");
+  const progress = page.getByRole("progressbar");
+  await expect(progress).toHaveAttribute("aria-valuenow", "40");
+  // Условия программы и мини-история операций.
+  await expect(
+    page.locator(".loyalty-terms").getByText("Начисление", { exact: true }),
+  ).toBeVisible();
+  await expect(
+    page.locator(".loyalty-terms").getByText("Оплата баллами"),
+  ).toBeVisible();
+  await expect(page.getByText("Начисление за покупку")).toBeVisible();
+  await expect(page.getByText("+150")).toBeVisible();
+  await expect(
+    page.locator(".loyalty-history").getByText("Оплата баллами"),
+  ).toBeVisible();
+});
+
+test("loyalty card warns about expiring points", async ({ page }) => {
+  await page.route("**/api/account/loyalty", async (route) => {
+    await route.fulfill({
+      status: 200,
+      contentType: "application/json",
+      body: JSON.stringify({
+        status: "ok",
+        balance: 800,
+        memberStatus: "active",
+        tierKey: "friend",
+        loyaltyLevel: "Друг",
+        cashbackPercent: 3,
+        nextStepProgress: 0,
+        expiring: { points: 300, expiresAt: "2027-01-01T00:00:00.000Z" },
+      }),
+    });
+  });
+  await register(page);
+  await expect(page).toHaveURL(/\/account$/, { timeout: 20000 });
+  await expect(
+    page.getByText("Сгорят 300 бонусов", { exact: false }),
+  ).toBeVisible({ timeout: 15000 });
+});
+
+test("loyalty card shows a blocked state instead of motivators", async ({
+  page,
+}) => {
+  await page.route("**/api/account/loyalty", async (route) => {
+    await route.fulfill({
+      status: 200,
+      contentType: "application/json",
+      body: JSON.stringify({
+        status: "ok",
+        balance: 100,
+        memberStatus: "blocked",
+        tierKey: "friend",
+        loyaltyLevel: "Друг",
+      }),
+    });
+  });
+  await register(page);
+  await expect(page).toHaveURL(/\/account$/, { timeout: 20000 });
+  await expect(
+    page.getByText("Бонусная карта заблокирована", { exact: false }),
+  ).toBeVisible({ timeout: 15000 });
+  // Мотивационные блоки скрыты: им нечего предлагать заблокированной карте.
+  await expect(page.getByText("Статус в клубе")).toHaveCount(0);
+  await expect(page.getByRole("progressbar")).toHaveCount(0);
 });
 
 test("loyalty block explains a missing Loya member without retry", async ({
